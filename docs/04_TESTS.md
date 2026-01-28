@@ -259,6 +259,102 @@ async def test_consumer_processes_catalog_resolved(mock_nats):
   - Repositories (acceso a datos)
   - Outbox pattern (fiabilidad)
 
+## Tests de NATS
+
+### Test: consumer_processes_message
+
+```python
+async def test_consumer_processes_catalog_resolved(mock_nats):
+    # Configurar mock
+    mock_msg = Mock()
+    mock_msg.data = json.dumps({
+        "event_id": str(uuid.uuid4()),
+        "event_type": "evt.catalog.resolved.v1",
+        ...
+    }).encode()
+
+    # Crear consumer
+    consumer = CatalogResolvedConsumer(mock_nats)
+
+    # Procesar mensaje
+    await consumer._process_message(mock_msg)
+
+    # Verificar
+    mock_msg.ack.assert_called_once()
+```
+
+### Test: consumer_stops_respectfully
+
+**IMPORTANTE:** Este test debe usar `TimeoutError` para evitar que el bucle se ejecute indefinidamente.
+
+```python
+@pytest.mark.asyncio
+async def test_consumer_stops_respectfully() -> None:
+    from library_service.nats.consumer import CatalogResolvedConsumer
+
+    mock_js = Mock(spec=JetStreamContext)
+    mock_sub = Mock()
+    # Usar TimeoutError para que el bucle termine limpiamente
+    mock_sub.fetch = AsyncMock(side_effect=asyncio.TimeoutError())
+    mock_sub.unsubscribe = AsyncMock()
+
+    consumer = CatalogResolvedConsumer(mock_js)
+    mock_js.pull_subscribe = AsyncMock(return_value=mock_sub)
+
+    # Iniciar y detener
+    task = asyncio.create_task(consumer.start())
+    await asyncio.sleep(0.1)
+    await consumer.stop()  # <- Usar stop(), no modificar _running directamente
+    await asyncio.wait_for(task, timeout=2.0)
+
+    assert consumer._running is False
+```
+
+### Errores Comunes en Tests NATS
+
+#### Error 1: Mock sin AsyncMock
+
+```python
+# INCORRECTO - causa TypeError: object Mock can't be used in 'await' expression
+mock_nc = Mock()
+mock_nc.drain = Mock()  # <- No es async
+
+# CORRECTO
+mock_nc = Mock()
+mock_nc.drain = AsyncMock()  # <- AsyncMock para métodos async
+mock_nc.close = AsyncMock()
+```
+
+#### Error 2: Side effect incorrecto
+
+```python
+# INCORRECTO - causa bucle infinito con sleep(1)
+mock_sub.fetch = AsyncMock(side_effect=Exception("Stop"))
+
+# CORRECTO - usa TimeoutError que el consumer maneja
+mock_sub.fetch = AsyncMock(side_effect=asyncio.TimeoutError())
+```
+
+#### Error 3: Modificar _running directamente
+
+```python
+# INCORRECTO - no llama a unsubscribe()
+consumer._running = False
+await task  # Puede colgar
+
+# CORRECTO - usa el método stop()
+await consumer.stop()
+await asyncio.wait_for(task, timeout=2.0)
+```
+
+## Cobertura Objetivo
+
+- Mínimo 80% cobertura general
+- 100% cobertura en:
+  - Handlers (lógica crítica)
+  - Repositories (acceso a datos)
+  - Outbox pattern (fiabilidad)
+
 ## Tips para Tests
 
 ### Usar pytest-asyncio
