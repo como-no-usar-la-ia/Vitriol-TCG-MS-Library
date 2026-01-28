@@ -1,0 +1,292 @@
+# Library Service - Guía de Tests
+
+## Ejecutar Tests
+
+```bash
+cd microservices/library
+pytest tests/ -v
+```
+
+Con cobertura:
+
+```bash
+pytest tests/ -v --cov=src/library_service --cov-report=html
+```
+
+## Estructura de Tests
+
+```
+tests/
+├── conftest.py          # Fixtures compartidas
+├── test_repository.py   # Tests de repositorios
+├── test_handlers.py     # Tests de handlers
+├── test_api.py          # Tests de API HTTP
+└── test_nats.py         # Tests de integración NATS
+```
+
+## Fixtures
+
+### Base Fixtures
+
+```python
+@pytest.fixture
+async def db_session():
+    """Sesión de base de datos para tests."""
+    async with get_session_factory()() as session:
+        yield session
+    await session.rollback()
+
+
+@pytest.fixture
+async def sample_library(db_session):
+    """Librería de prueba."""
+    library = UserLibrary(
+        tenant_id="test-tenant",
+        user_id="test-user",
+        name="Test Collection",
+    )
+    db_session.add(library)
+    await db_session.flush()
+    return library
+
+
+@pytest.fixture
+def mock_nats():
+    """Mock de NATS client."""
+    with patch("library_service.nats.client.NatsService") as mock:
+        yield mock
+```
+
+## Tests de Repositorio
+
+### Test: get_or_create_library
+
+```python
+async def test_get_or_create_library_creates_new(db_session):
+    repo = LibraryRepository(db_session)
+
+    library = await repo.get_or_create_library(
+        tenant_id="tenant-1",
+        user_id="user-1",
+    )
+
+    assert library.tenant_id == "tenant-1"
+    assert library.user_id == "user-1"
+    assert library.name == "My Collection"
+```
+
+### Test: upsert_item_creates
+
+```python
+async def test_upsert_item_creates_new(db_session, sample_library):
+    repo = LibraryRepository(db_session)
+
+    item, was_created = await repo.upsert_item(
+        library_id=sample_library.id,
+        catalog_item_id=uuid.uuid4(),
+        catalog_card_id="scryfall-123",
+        card_name="Lightning Bolt",
+        quantity=4,
+    )
+
+    assert was_created is True
+    assert item.quantity == 4
+    assert item.card_name == "Lightning Bolt"
+```
+
+### Test: upsert_item_updates
+
+```python
+async def test_upsert_item_updates_existing(db_session, sample_library):
+    repo = LibraryRepository(db_session)
+    catalog_item_id = uuid.uuid4()
+
+    # First insert
+    await repo.upsert_item(
+        library_id=sample_library.id,
+        catalog_item_id=catalog_item_id,
+        catalog_card_id="scryfall-123",
+        card_name="Lightning Bolt",
+        quantity=2,
+    )
+
+    # Second insert (should update)
+    item, was_created = await repo.upsert_item(
+        library_id=sample_library.id,
+        catalog_item_id=catalog_item_id,
+        catalog_card_id="scryfall-123",
+        card_name="Lightning Bolt",
+        quantity=3,
+    )
+
+    assert was_created is False
+    assert item.quantity == 5  # 2 + 3
+```
+
+## Tests de Handlers
+
+### Test: handle_catalog_resolved
+
+```python
+async def test_handle_catalog_resolved_creates_item(db_session):
+    handler = CatalogResolvedHandler(db_session)
+
+    event = CatalogResolvedEvent.create(
+        tenant_id="tenant-1",
+        user_id="user-1",
+        payload={
+            "batch_id": str(uuid.uuid4()),
+            "item_index": 0,
+            "raw_text": "Lightning Bolt",
+            "quantity": 4,
+            "card": {
+                "catalog_card_id": "scryfall-123",
+                "name": "Lightning Bolt",
+            },
+            "resolved_at": datetime.now(UTC).isoformat(),
+        },
+    )
+
+    await handler.handle(event.model_dump_json().encode())
+
+    # Verificar que se creó el item
+    repo = LibraryRepository(db_session)
+    library = await repo.get_or_create_library("tenant-1", "user-1")
+    items, total = await repo.get_items(library_id=library.id)
+
+    assert total == 1
+    assert items[0].card_name == "Lightning Bolt"
+    assert items[0].quantity == 4
+```
+
+### Test: idempotency
+
+```python
+async def test_handle_is_idempotent(db_session):
+    handler = CatalogResolvedHandler(db_session)
+    event_data = {...}
+
+    # Primera vez
+    await handler.handle(json.dumps(event_data).encode())
+    await db_session.commit()
+
+    # Segunda vez (debe ser idempotente)
+    await handler.handle(json.dumps(event_data).encode())
+    await db_session.commit()
+
+    # Verificar que no se duplicó
+    repo = LibraryRepository(db_session)
+    library = await repo.get_or_create_library("tenant-1", "user-1")
+    items, total = await repo.get_items(library_id=library.id)
+
+    assert total == 1
+```
+
+## Tests de API
+
+### Test: create_item
+
+```python
+async def test_create_item(client, db_session):
+    response = await client.post(
+        "/library/items",
+        json={
+            "catalog_card_id": "scryfall-123",
+            "quantity": 4,
+            "condition": "near_mint",
+        },
+        headers={
+            "X-Tenant-ID": "tenant-1",
+            "X-User-ID": "user-1",
+        },
+    )
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["catalog_card_id"] == "scryfall-123"
+    assert data["quantity"] == 4
+```
+
+### Test: list_items_with_filter
+
+```python
+async def test_list_items_filters_by_foil(client, db_session):
+    # Crear items de prueba
+    ...
+
+    response = await client.get(
+        "/library?is_foil=true",
+        headers={
+            "X-Tenant-ID": "tenant-1",
+            "X-User-ID": "user-1",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert all(item["is_foil"] for item in data["items"])
+```
+
+## Tests de NATS
+
+### Test: consumer_processes_message
+
+```python
+async def test_consumer_processes_catalog_resolved(mock_nats):
+    # Configurar mock
+    mock_msg = Mock()
+    mock_msg.data = json.dumps({
+        "event_id": str(uuid.uuid4()),
+        "event_type": "evt.catalog.resolved.v1",
+        ...
+    }).encode()
+
+    # Crear consumer
+    consumer = CatalogResolvedConsumer(mock_nats)
+
+    # Procesar mensaje
+    await consumer._process_message(mock_msg)
+
+    # Verificar
+    mock_msg.ack.assert_called_once()
+```
+
+## Cobertura Objetivo
+
+- Mínimo 80% cobertura general
+- 100% cobertura en:
+  - Handlers (lógica crítica)
+  - Repositories (acceso a datos)
+  - Outbox pattern (fiabilidad)
+
+## Tips para Tests
+
+### Usar pytest-asyncio
+
+```python
+@pytest.mark.asyncio
+async def test_async_operation():
+    result = await some_async_function()
+    assert result is not None
+```
+
+### Mock de dependencias externas
+
+```python
+from unittest.mock import patch, Mock
+
+@patch("library_service.nats.client.nats.connect")
+async def test_nats_connection(mock_connect):
+    mock_connect.return_value = Mock()
+    # Test code here
+```
+
+### Limpiar base de datos entre tests
+
+```python
+@pytest.fixture(autouse=True)
+async def cleanup_db(db_session):
+    """Limpia la DB después de cada test."""
+    yield
+    await db_session.rollback()
+```

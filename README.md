@@ -1,0 +1,109 @@
+# Library Service
+
+Microservicio para gestionar el inventario personal de cartas de cada usuario.
+
+## Responsabilidades
+
+- Mantener la colección de cartas de cada usuario (fuente de verdad)
+- Consumir eventos de resolución del Catalog Service
+- Publicar eventos cuando la colección cambia
+- Proveer API HTTP para gestión manual de la colección
+- Auditoría completa de todos los cambios
+
+## Instalación
+
+```bash
+cd microservices/library
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Configuración
+
+Copiar `.env.example` a `.env` y configurar las variables:
+
+```bash
+cp .env.example .env
+```
+
+Variables requeridas:
+- `DATABASE_URL`: URL de conexión a PostgreSQL
+- `NATS_URL`: URL de conexión a NATS
+- `NATS_CLIENT_ID`: Identificador único del cliente (opcional, se genera si no se proporciona)
+
+## Uso
+
+### API HTTP
+
+Iniciar el servidor:
+
+```bash
+library-service serve
+```
+
+La API estará disponible en `http://localhost:8002`
+
+### NATS Consumer
+
+Consumir eventos del Catalog Service:
+
+```bash
+library-service consumer
+```
+
+### Outbox Relay
+
+Publicar eventos pendientes a NATS:
+
+```bash
+library-service outbox-relay
+```
+
+## Tests
+
+Ejecutar todos los tests:
+
+```bash
+pytest tests/ -v
+```
+
+Con cobertura:
+
+```bash
+pytest tests/ -v --cov=src/library_service
+```
+
+## API Documentation
+
+La documentación interactiva de la API está disponible en:
+- Swagger UI: `http://localhost:8002/docs`
+- ReDoc: `http://localhost:8002/redoc`
+
+## Arquitectura
+
+```
+src/library_service/
+├── api/              # HTTP API (FastAPI)
+├── db/               # Capa de datos (SQLAlchemy)
+├── nats/             # Integración NATS
+└── services/         # Lógica de negocio
+```
+
+## Eventos
+
+### Consumidos
+- `evt.catalog.resolved.v1` - Carta resuelta por el Catalog Service
+
+### Producidos
+- `evt.library.item_added.v1` - Nueva carta agregada
+- `evt.library.item_updated.v1` - Carta modificada
+- `evt.library.item_removed.v1` - Carta eliminada
+
+## Documentación
+
+Ver directorio `docs/` para documentación detallada:
+- `01_OVERVIEW.md` - Visión general
+- `02_API.md` - API endpoints
+- `03_NATS.md` - Integración NATS
+- `04_TESTS.md` - Guía de tests
