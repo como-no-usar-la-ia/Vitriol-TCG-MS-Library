@@ -72,8 +72,11 @@ class CatalogResolvedConsumer:
                     if not self._running:
                         break
                     await self._process_message(msg)
-                # Small pause to prevent tight CPU loop if fetch returns empty
+                # Small pause to prevent tight CPU loop after processing
                 if not messages:
+                    await asyncio.sleep(0.1)
+                else:
+                    # Also pause briefly when we processed messages to avoid tight loop
                     await asyncio.sleep(0.05)
             except asyncio.TimeoutError:
                 # No messages - verify we should still be running

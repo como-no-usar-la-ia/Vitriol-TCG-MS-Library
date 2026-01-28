@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
-from sqlalchemy import.pool
+from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from library_service.api.routes import app
 from library_service.config import Settings, get_settings
+from library_service.main import app
 from library_service.db.models import Base, UserLibrary
 from library_service.db.repository import LibraryRepository
 from library_service.database import get_session_factory
@@ -50,7 +50,7 @@ async def test_engine(test_settings: Settings):
     engine = create_async_engine(
         test_settings.database_url,
         echo=False,
-        poolclass=pool.NullPool,
+        poolclass=NullPool,
     )
 
     # Create tables
@@ -124,7 +124,7 @@ def sample_catalog_resolved_event() -> dict[str, Any]:
     return {
         "event_id": str(uuid.uuid4()),
         "event_type": "evt.catalog.resolved.v1",
-        "schema_version": "1.0.0",
+        "schema_version": 1,
         "occurred_at": datetime.now(UTC).isoformat(),
         "producer": "catalog-service",
         "tenant_id": "test-tenant",

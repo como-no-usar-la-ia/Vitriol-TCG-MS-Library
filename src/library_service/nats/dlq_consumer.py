@@ -85,6 +85,9 @@ class DLQConsumer:
                     if not self._running:
                         break
                     await self._process_message(msg)
+                # Small pause to prevent tight CPU loop when processing messages
+                if messages:
+                    await asyncio.sleep(0.05)
             except asyncio.TimeoutError:
                 # No messages - verify we should still be running
                 if not self._running:

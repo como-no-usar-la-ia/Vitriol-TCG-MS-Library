@@ -15,6 +15,7 @@ from library_service.db.models import (
     LibraryLocation,
     UserLibrary,
 )
+from mtcg_events.types import CardCondition
 
 logger = logging.getLogger(__name__)
 

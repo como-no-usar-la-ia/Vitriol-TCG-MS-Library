@@ -1,5 +1,6 @@
 """Tests for NATS integration."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -18,6 +19,8 @@ async def test_nats_service_manager() -> None:
     with patch("library_service.nats.client.nats.connect") as mock_connect:
         mock_nc = Mock()
         mock_nc.is_connected = True
+        mock_nc.drain = AsyncMock()
+        mock_nc.close = AsyncMock()
         mock_js = Mock()
         mock_nc.jetstream.return_value = mock_js
         mock_connect.return_value = mock_nc
@@ -42,7 +45,8 @@ async def test_consumer_stops_respectfully() -> None:
 
     # Create mock subscription
     mock_sub = Mock()
-    mock_sub.fetch = AsyncMock()
+    # Make fetch timeout immediately to allow clean shutdown
+    mock_sub.fetch = AsyncMock(side_effect=asyncio.TimeoutError())
     mock_sub.unsubscribe = AsyncMock()
 
     with patch.object(
@@ -56,13 +60,13 @@ async def test_consumer_stops_respectfully() -> None:
         mock_js.pull_subscribe = AsyncMock(return_value=mock_sub)
 
         # Start consumer in background
-        import asyncio
-
         async def run_and_stop():
             task = asyncio.create_task(consumer.start())
             await asyncio.sleep(0.1)  # Let it start
-            consumer._running = False
-            await task
+            # Use stop() method instead of setting flag directly
+            await consumer.stop()
+            # Wait for task to complete
+            await asyncio.wait_for(task, timeout=2.0)
 
         await run_and_stop()
 
@@ -182,9 +186,9 @@ async def test_dlq_consumer_stops_respectfully() -> None:
 
     mock_js = Mock(spec=JetStreamContext)
 
-    # Create mock subscription
+    # Create mock subscription that times out immediately
     mock_sub = Mock()
-    mock_sub.fetch = AsyncMock(side_effect=Exception("Stop"))
+    mock_sub.fetch = AsyncMock(side_effect=asyncio.TimeoutError())
     mock_sub.unsubscribe = AsyncMock()
 
     consumer = DLQConsumer(mock_js, lambda: None)
@@ -192,15 +196,13 @@ async def test_dlq_consumer_stops_respectfully() -> None:
     # Mock pull_subscribe
     mock_js.pull_subscribe = AsyncMock(return_value=mock_sub)
 
-    # Start consumer (will fail immediately)
-    import asyncio
+    # Start consumer and let it timeout once
+    task = asyncio.create_task(consumer.start())
+    await asyncio.sleep(0.2)  # Let it process the timeout
 
-    try:
-        await consumer.start()
-    except Exception:
-        pass
-
-    consumer._running = False
+    # Stop the consumer
+    await consumer.stop()
+    await asyncio.wait_for(task, timeout=2.0)
 
     # Verify running is false
     assert consumer._running is False
