@@ -1,0 +1,468 @@
+"""Library repository for managing user collections."""
+
+import logging
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import and_, desc, or_, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from library_service.db.models import (
+    LibraryItem,
+    LibraryItemAudit,
+    LibraryLocation,
+    UserLibrary,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class LibraryRepository:
+    """Repository for user library operations."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        """Initialize repository.
+
+        Args:
+            session: SQLAlchemy async session
+        """
+        self._session = session
+
+    async def get_or_create_library(
+        self,
+        tenant_id: str,
+        user_id: str,
+        name: str = "My Collection",
+    ) -> UserLibrary:
+        """Get or create user library.
+
+        Args:
+            tenant_id: Tenant identifier
+            user_id: User identifier
+            name: Library name (for new libraries)
+
+        Returns:
+            UserLibrary instance
+        """
+        result = await self._session.execute(
+            select(UserLibrary).where(
+                and_(
+                    UserLibrary.tenant_id == tenant_id,
+                    UserLibrary.user_id == user_id,
+                )
+            )
+        )
+        library = result.scalar_one_or_none()
+
+        if library is None:
+            library = UserLibrary(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                name=name,
+            )
+            self._session.add(library)
+            await self._session.flush()
+            logger.info(f"Created new library for {tenant_id}:{user_id}")
+
+        return library
+
+    async def get_library_by_id(self, library_id: uuid.UUID) -> UserLibrary | None:
+        """Get library by ID.
+
+        Args:
+            library_id: Library UUID
+
+        Returns:
+            UserLibrary instance or None
+        """
+        result = await self._session.execute(
+            select(UserLibrary).where(UserLibrary.id == library_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def create_location(
+        self,
+        library_id: uuid.UUID,
+        name: str,
+        description: str | None = None,
+        location_type: str | None = None,
+    ) -> LibraryLocation:
+        """Create a new location in the library.
+
+        Args:
+            library_id: Library UUID
+            name: Location name
+            description: Optional description
+            location_type: Type (binder, box, etc.)
+
+        Returns:
+            LibraryLocation instance
+        """
+        location = LibraryLocation(
+            library_id=library_id,
+            name=name,
+            description=description,
+            location_type=location_type,
+        )
+        self._session.add(location)
+        await self._session.flush()
+        return location
+
+    async def get_locations(self, library_id: uuid.UUID) -> list[LibraryLocation]:
+        """Get all locations for a library.
+
+        Args:
+            library_id: Library UUID
+
+        Returns:
+            List of LibraryLocation instances
+        """
+        result = await self._session.execute(
+            select(LibraryLocation)
+            .where(LibraryLocation.library_id == library_id)
+            .order_by(LibraryLocation.name)
+        )
+        return list(result.scalars().all())
+
+    async def get_items(
+        self,
+        library_id: uuid.UUID,
+        page: int = 1,
+        limit: int = 50,
+        search: str | None = None,
+        condition: str | None = None,
+        is_foil: bool | None = None,
+    ) -> tuple[list[LibraryItem], int]:
+        """Get items from library with pagination and filtering.
+
+        Args:
+            library_id: Library UUID
+            page: Page number (1-indexed)
+            limit: Items per page
+            search: Search term for card name
+            condition: Filter by condition
+            is_foil: Filter by foil status
+
+        Returns:
+            Tuple of (items list, total count)
+        """
+        # Build base query
+        query = select(LibraryItem).where(LibraryItem.library_id == library_id)
+
+        # Apply filters
+        conditions: list[Any] = []
+        if search:
+            conditions.append(LibraryItem.card_name.ilike(f"%{search}%"))
+        if condition:
+            conditions.append(LibraryItem.condition == condition)
+        if is_foil is not None:
+            conditions.append(LibraryItem.is_foil == is_foil)
+
+        if conditions:
+            query = query.where(and_(*conditions))
+
+        # Get total count
+        count_result = await self._session.execute(
+            select(text("COUNT(*)")).select_from(query.subquery())
+        )
+        total = count_result.scalar() or 0
+
+        # Apply pagination and ordering
+        query = query.order_by(desc(LibraryItem.created_at))
+        query = query.offset((page - 1) * limit).limit(limit)
+
+        result = await self._session.execute(query)
+        items = list(result.scalars().all())
+
+        return items, total
+
+    async def get_item_by_id(self, item_id: uuid.UUID) -> LibraryItem | None:
+        """Get item by ID.
+
+        Args:
+            item_id: Item UUID
+
+        Returns:
+            LibraryItem instance or None
+        """
+        result = await self._session.execute(
+            select(LibraryItem).where(LibraryItem.id == item_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def find_existing_item(
+        self,
+        library_id: uuid.UUID,
+        catalog_item_id: uuid.UUID,
+        condition: str,
+        language: str,
+        is_foil: bool,
+        location_id: uuid.UUID | None = None,
+    ) -> LibraryItem | None:
+        """Find existing item that matches the criteria.
+
+        This finds the "same pile" of cards.
+
+        Args:
+            library_id: Library UUID
+            catalog_item_id: Catalog item UUID
+            condition: Card condition
+            language: Card language
+            is_foil: Foil status
+            location_id: Location UUID (optional)
+
+        Returns:
+            LibraryItem instance or None
+        """
+        conditions = [
+            LibraryItem.library_id == library_id,
+            LibraryItem.catalog_item_id == catalog_item_id,
+            LibraryItem.condition == condition,
+            LibraryItem.language == language,
+            LibraryItem.is_foil == is_foil,
+        ]
+
+        if location_id is not None:
+            conditions.append(LibraryItem.location_id == location_id)
+        else:
+            conditions.append(LibraryItem.location_id.is_(None))
+
+        result = await self._session.execute(
+            select(LibraryItem).where(and_(*conditions))
+        )
+        return result.scalar_one_or_none()
+
+    async def upsert_item(
+        self,
+        library_id: uuid.UUID,
+        catalog_item_id: uuid.UUID,
+        catalog_card_id: str,
+        card_name: str,
+        quantity: int,
+        condition: str = CardCondition.NEAR_MINT.value,
+        language: str = "en",
+        is_foil: bool = False,
+        location_id: uuid.UUID | None = None,
+        batch_id: uuid.UUID | None = None,
+    ) -> tuple[LibraryItem, bool]:
+        """Insert or update a library item.
+
+        If an existing item matches the criteria, increment quantity.
+        Otherwise, create a new item.
+
+        Args:
+            library_id: Library UUID
+            catalog_item_id: Catalog item UUID
+            catalog_card_id: External catalog card ID
+            card_name: Card name
+            quantity: Quantity to add
+            condition: Card condition
+            language: Card language
+            is_foil: Foil status
+            location_id: Location UUID (optional)
+            batch_id: Batch ID for tracking
+
+        Returns:
+            Tuple of (item, was_created)
+        """
+        existing = await self.find_existing_item(
+            library_id=library_id,
+            catalog_item_id=catalog_item_id,
+            condition=condition,
+            language=language,
+            is_foil=is_foil,
+            location_id=location_id,
+        )
+
+        if existing:
+            # Update existing item
+            existing.quantity += quantity
+            existing.updated_at = datetime.utcnow()
+            await self._session.flush()
+            logger.debug(
+                f"Updated item {existing.id}: {existing.card_name} "
+                f"quantity {existing.quantity}"
+            )
+            return existing, False
+        else:
+            # Create new item
+            item = LibraryItem(
+                library_id=library_id,
+                location_id=location_id,
+                catalog_item_id=catalog_item_id,
+                catalog_card_id=catalog_card_id,
+                card_name=card_name,
+                quantity=quantity,
+                condition=condition,
+                language=language,
+                is_foil=is_foil,
+                batch_id=batch_id,
+            )
+            self._session.add(item)
+            await self._session.flush()
+            logger.debug(
+                f"Created item {item.id}: {item.card_name} quantity {item.quantity}"
+            )
+            return item, True
+
+    async def update_item(
+        self,
+        item_id: uuid.UUID,
+        **updates: Any,
+    ) -> LibraryItem | None:
+        """Update item fields.
+
+        Args:
+            item_id: Item UUID
+            **updates: Fields to update
+
+        Returns:
+            Updated LibraryItem or None if not found
+        """
+        item = await self.get_item_by_id(item_id)
+        if item is None:
+            return None
+
+        for key, value in updates.items():
+            if hasattr(item, key) and value is not None:
+                setattr(item, key, value)
+
+        item.updated_at = datetime.utcnow()
+        await self._session.flush()
+        return item
+
+    async def delete_item(self, item_id: uuid.UUID) -> bool:
+        """Delete item from library.
+
+        Args:
+            item_id: Item UUID
+
+        Returns:
+            True if deleted, False if not found
+        """
+        item = await self.get_item_by_id(item_id)
+        if item is None:
+            return False
+
+        await self._session.delete(item)
+        await self._session.flush()
+        return True
+
+    async def create_audit_entry(
+        self,
+        library_item_id: uuid.UUID,
+        library_id: uuid.UUID,
+        action: str,
+        catalog_card_id: str,
+        card_name: str,
+        tenant_id: str,
+        user_id: str,
+        source: str,
+        old_values: dict | None = None,
+        new_values: dict | None = None,
+        changes: dict | None = None,
+        correlation_id: str | None = None,
+        event_id: str | None = None,
+    ) -> LibraryItemAudit:
+        """Create an audit entry for item changes.
+
+        Args:
+            library_item_id: Item UUID
+            library_id: Library UUID
+            action: Action (added, updated, removed)
+            catalog_card_id: Catalog card ID
+            card_name: Card name
+            tenant_id: Tenant ID
+            user_id: User ID
+            source: Source of change (ingest, manual, api)
+            old_values: Previous values
+            new_values: New values
+            changes: Diff of changes
+            correlation_id: Correlation ID
+            event_id: Source event ID
+
+        Returns:
+            LibraryItemAudit instance
+        """
+        audit = LibraryItemAudit(
+            library_item_id=library_item_id,
+            library_id=library_id,
+            action=action,
+            catalog_card_id=catalog_card_id,
+            card_name=card_name,
+            old_values=old_values,
+            new_values=new_values,
+            changes=changes,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            source=source,
+            correlation_id=correlation_id,
+            event_id=event_id,
+        )
+        self._session.add(audit)
+        await self._session.flush()
+        return audit
+
+    async def get_audit_log(
+        self,
+        library_id: uuid.UUID,
+        limit: int = 100,
+    ) -> list[LibraryItemAudit]:
+        """Get audit log for a library.
+
+        Args:
+            library_id: Library UUID
+            limit: Max entries to return
+
+        Returns:
+            List of audit entries
+        """
+        result = await self._session.execute(
+            select(LibraryItemAudit)
+            .where(LibraryItemAudit.library_id == library_id)
+            .order_by(desc(LibraryItemAudit.created_at))
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def get_stats(self, library_id: uuid.UUID) -> dict[str, Any]:
+        """Get statistics for a library.
+
+        Args:
+            library_id: Library UUID
+
+        Returns:
+            Dictionary with stats
+        """
+        # Total items
+        total_result = await self._session.execute(
+            select(text("COUNT(*)"))
+            .select_from(select(LibraryItem).where(LibraryItem.library_id == library_id).subquery())
+        )
+        total_items = total_result.scalar() or 0
+
+        # Total cards (sum of quantities)
+        cards_result = await self._session.execute(
+            select(text("COALESCE(SUM(quantity), 0)"))
+            .select_from(select(LibraryItem).where(LibraryItem.library_id == library_id).subquery())
+        )
+        total_cards = cards_result.scalar() or 0
+
+        # Foil count
+        foil_result = await self._session.execute(
+            select(text("COUNT(*)"))
+            .select_from(
+                select(LibraryItem)
+                .where(and_(LibraryItem.library_id == library_id, LibraryItem.is_foil == True))
+                .subquery()
+            )
+        )
+        foil_items = foil_result.scalar() or 0
+
+        return {
+            "total_items": total_items,
+            "total_cards": total_cards,
+            "foil_items": foil_items,
+        }
