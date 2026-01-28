@@ -1,22 +1,28 @@
 # Plan de Correcciones - Library Service NATS
 
 **Fecha:** 2026-01-28
-**Estado:** ✅ **COMPLETADO**
+**Estado:** ✅ **COMPLETADO (9/9 tests pasando)**
 **Prioridad:** Alta
 
 ---
 
 ## Resumen Ejecutivo
 
-Este documento detalla las correcciones aplicadas al Library Service para resolver problemas de consumo excesivo de CPU/RAM (100%) durante la ejecución de tests NATS.
+Este documento detalla las correcciones aplicadas al Library Service para completar los tests NATS.
 
-**Resultado:** Todos los problemas de "tight loops" han sido corregidos. 5/5 tests NATS pasando (los tests que requieren base de datos fallan por falta de `mtcg_test`, no por problemas de código).
+**Resultado:** **9/9 tests NATS pasando** ✅
 
-| Issue | Problema | Severidad | Impacto |
-|-------|----------|-----------|---------|
-| 1 | DLQ Consumer tight loop | Crítica | 100% CPU cuando hay mensajes |
-| 2 | Main Consumer tight loop | Alta | 100% CPU cuando hay mensajes |
-| 3 | Tests con mocks incorrectos | Media | Tests colgaban indefinidamente |
+| Issue | Problema | Severidad | Estado |
+|-------|----------|-----------|--------|
+| 1 | DLQ Consumer tight loop | Crítica | ✅ Resuelto |
+| 2 | Main Consumer tight loop | Alta | ✅ Resuelto |
+| 3 | Tests con mocks incorrectos | Media | ✅ Resuelto |
+| 4 | Modelo ProcessedEvent sin UniqueConstraint | Alta | ✅ Resuelto |
+| 5 | schema_version tipo incorrecto | Alta | ✅ Resuelto |
+| 6 | OutboxRepository INSERT incompleto | Alta | ✅ Resuelto |
+| 7 | ProcessedEventRepository INSERT sin id | Alta | ✅ Resuelto |
+| 8 | OutboxRelay session_factory no usado | Alta | ✅ Resuelto |
+| 9 | Conversión de UUID asyncpg | Media | ✅ Resuelto |
 
 ---
 
@@ -274,3 +280,237 @@ El Library Service ahora tiene los mismos patrones de robustez que el Catalog Se
 3. **Sin memory leaks:** Los tight loops que causaban 100% CPU están eliminados
 
 El servicio está listo para continuar con el desarrollo de nuevas funcionalidades.
+
+---
+
+## Correcciones Adicionales (2026-01-28 - Segunda Sesión)
+
+### Problema 4: Modelo ProcessedEvent sin UniqueConstraint
+
+**Error:**
+```
+sqlalchemy.exc.ProgrammingError: there is no unique or exclusion constraint matching the ON CONFLICT specification
+[SQL: INSERT INTO library_processed_event (event_id, consumer_name) VALUES ($1, $2) ON CONFLICT (event_id, consumer_name) DO NOTHING]
+```
+
+**Solución:** Agregada `UniqueConstraint` al modelo.
+
+**Archivo:** `src/library_service/db/models.py:254-270`
+
+```python
+class ProcessedEvent(Base):
+    """Track processed events for idempotency."""
+
+    __tablename__ = "library_processed_event"
+    __table_args__ = (
+        UniqueConstraint("event_id", "consumer_name", name="uq_processed_event"),
+    )
+    # ...
+```
+
+---
+
+### Problema 5: schema_version tipo incorrecto en OutboxEvent
+
+**Error:**
+```
+TypeError: expected str, got int
+asyncpg.exceptions.DataError: invalid input for query argument $4: 1 (expected str, got int)
+```
+
+**Causa:** El modelo `OutboxEvent.schema_version` estaba definido como `String(20)` pero `EventEnvelope.schema_version` es `int`.
+
+**Solución:** Cambiado a `Integer`.
+
+**Archivo:** `src/library_service/db/models.py:208`
+
+```python
+# Antes:
+schema_version: Mapped[str] = mapped_column(String(20), nullable=False, default="1.0.0")
+
+# Después:
+schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+```
+
+**También:** Import agregado:
+```python
+from sqlalchemy import DateTime, Integer, String, Text, func, UniqueConstraint
+```
+
+---
+
+### Problema 6: OutboxRepository INSERT incompleto
+
+**Error:**
+```
+asyncpg.exceptions.NotNullViolationError: null value in column "published" of relation "library_outbox_event" violates not-null constraint
+```
+
+**Causa:** Al usar SQL crudo (`text()`), los defaults de SQLAlchemy no se aplican automáticamente.
+
+**Solución:** Agregados campos explícitos al INSERT.
+
+**Archivo:** `src/library_service/db/outbox.py:40-78`
+
+```python
+await self._session.execute(
+    text("""
+        INSERT INTO library_outbox_event (
+            id, event_id, event_type, schema_version, occurred_at, producer,
+            tenant_id, user_id, correlation_id, idempotency_key, payload,
+            published, failed_attempts
+        ) VALUES (
+            :id, :event_id, :event_type, :schema_version, :occurred_at, :producer,
+            :tenant_id, :user_id, :correlation_id, :idempotency_key, :payload,
+            :published, :failed_attempts
+        )
+    """),
+    {
+        # ...
+        "payload": json.dumps(event.payload),
+        "published": False,
+        "failed_attempts": 0,
+    },
+)
+```
+
+---
+
+### Problema 7: ProcessedEventRepository INSERT sin id
+
+**Error:**
+```
+asyncpg.exceptions.NotNullViolationError: null value in column "id" of relation "library_processed_event" violates not-null constraint
+```
+
+**Solución:** Agregado campo `id` al INSERT.
+
+**Archivo:** `src/library_service/db/processed.py:48-67`
+
+```python
+await self._session.execute(
+    text("""
+        INSERT INTO library_processed_event (id, event_id, consumer_name)
+        VALUES (:id, :event_id, :consumer_name)
+        ON CONFLICT (event_id, consumer_name) DO NOTHING
+    """),
+    {"id": str(uuid.uuid4()), "event_id": event_id, "consumer_name": consumer_name},
+)
+```
+
+---
+
+### Problema 8: OutboxRelay session_factory no usado
+
+**Problema:** El `_publish_pending()` siempre usaba `get_session_factory()` en lugar de `self._session_factory` pasado al constructor.
+
+**Impacto:** Los tests no podían inyectar una sesión de prueba.
+
+**Solución:** Modificado para usar `self._session_factory`.
+
+**Archivo:** `src/library_service/nats/publisher.py:86-148`
+
+```python
+async def _publish_pending(self) -> int:
+    """Publish pending events from outbox."""
+    # Handle both session_factory()() pattern and direct session pattern
+    factory_result = self._session_factory()
+    if callable(factory_result):
+        async with factory_result() as session:
+            return await self._process_batch(session)
+    else:
+        async with factory_result as session:
+            return await self._process_batch(session)
+
+async def _process_batch(self, session) -> int:
+    """Process a batch of events."""
+    repo = OutboxRepository(session)
+    events = await repo.get_unpublished(limit=self._batch_size)
+    # ...
+```
+
+---
+
+### Problema 9: Conversión de UUID asyncpg
+
+**Error:**
+```
+AttributeError: 'asyncpg.pgproto.pgproto.UUID' object has no attribute 'replace'
+```
+
+**Causa:** asyncpg devuelve un tipo UUID diferente que no es compatible directamente con `uuid.UUID()`.
+
+**Solución:** Convertir a string primero.
+
+**Archivo:** `src/library_service/db/outbox.py:109-120`
+
+```python
+events.append(
+    OutboxEventRow(
+        id=uuid.UUID(str(row[0])),  # <-- Agregado str()
+        event_type=row[1],
+        payload=payload,
+        # ...
+    )
+)
+```
+
+---
+
+### Problema 10: Tests y fixtures con valores incorrectos
+
+**Errores:**
+```
+pydantic_core._pydantic_core.ValidationError: schema_version must be int, got str "1.0.0"
+pydantic_core._pydantic_core.ValidationError: correlation_id required, got None
+pydantic_core._pydantic_core.ValidationError: idempotency_key required, got None
+```
+
+**Solución:** Corregidos tests y fixtures.
+
+**Archivos:**
+- `tests/conftest.py:133` - Fixture con `idempotency_key` válido
+- `tests/test_nats.py:87-101` - Test con `schema_version=1` y strings válidos
+- `tests/test_nats.py:249-258` - Test con valores correctos
+
+---
+
+## Validación Final
+
+### Tests NATS - Todos Pasando ✅
+
+```bash
+cd microservices/library
+pytest tests/test_nats.py -v
+```
+
+**Resultado: 9/9 tests pasando** ✅
+
+```
+tests/test_nats.py::test_nats_service_manager PASSED                     [ 11%]
+tests/test_nats.py::test_consumer_stops_respectfully PASSED              [ 22%]
+tests/test_nats.py::test_outbox_relay_publishes_events PASSED            [ 33%]
+tests/test_nats.py::test_handler_processes_message PASSED                [ 44%]
+tests/test_nats.py::test_outbox_relay_respects_running_flag PASSED       [ 55%]
+tests/test_nats.py::test_nats_client_generates_unique_id PASSED          [ 66%]
+tests/test_nats.py::test_dlq_consumer_stops_respectfully PASSED          [ 77%]
+tests/test_nats.py::test_processed_repository_idempotency PASSED         [ 88%]
+tests/test_nats.py::test_outbox_repository_increment_retry PASSED        [100%]
+
+========================= 9 passed, 1 warning in 1.48s ====================
+```
+
+---
+
+## Checklist de Verificación Final
+
+- [x] Tests NATS sin DB pasan (5/5)
+- [x] Tests NATS con DB pasan (4/4)
+- [x] **Todos los tests NATS pasan (9/9)**
+- [x] No más tight loops en consumers
+- [x] Tests con mocks corregidos
+- [x] Modelos con constraints correctas
+- [x] Repositories con INSERTs completos
+- [x] OutboxRelay usa session_factory correctamente
+- [x] UUID conversion funcionando
+- [x] Documentación actualizada
