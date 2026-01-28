@@ -4,7 +4,7 @@ import datetime
 import uuid
 from enum import StrEnum
 
-from sqlalchemy import DateTime, String, Text, func
+from sqlalchemy import DateTime, Integer, String, Text, func, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -205,7 +205,7 @@ class OutboxEvent(Base):
     # Event envelope (required fields)
     event_id: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
     event_type: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    schema_version: Mapped[str] = mapped_column(String(20), nullable=False, default="1.0.0")
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     occurred_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -255,6 +255,9 @@ class ProcessedEvent(Base):
     """Track processed events for idempotency."""
 
     __tablename__ = "library_processed_event"
+    __table_args__ = (
+        UniqueConstraint("event_id", "consumer_name", name="uq_processed_event"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     event_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)

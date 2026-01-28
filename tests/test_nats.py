@@ -87,13 +87,13 @@ async def test_outbox_relay_publishes_events(db_session) -> None:
     event = EventEnvelope(
         event_id=uuid.uuid4(),
         event_type="evt.library.item_added.v1",
-        schema_version="1.0.0",
+        schema_version=1,
         occurred_at=datetime.now(UTC),
         producer="library-service",
         tenant_id="test-tenant",
         user_id="test-user",
-        correlation_id=None,
-        idempotency_key=None,
+        correlation_id=str(uuid.uuid4()),
+        idempotency_key=str(uuid.uuid4()),
         payload={
             "item_id": str(uuid.uuid4()),
             "card_name": "Test Card",
@@ -248,12 +248,14 @@ async def test_outbox_repository_increment_retry(db_session) -> None:
     # Create event
     event = EventEnvelope(
         event_id=uuid.uuid4(),
-        event_type="evt.test.v1",
-        schema_version="1.0.0",
+        event_type="evt.test.event.v1",
+        schema_version=1,
         occurred_at=datetime.now(UTC),
         producer="library-service",
         tenant_id="test",
         user_id="test",
+        correlation_id=str(uuid.uuid4()),
+        idempotency_key=str(uuid.uuid4()),
         payload={},
     )
 

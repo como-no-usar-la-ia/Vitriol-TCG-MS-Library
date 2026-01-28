@@ -130,7 +130,7 @@ def sample_catalog_resolved_event() -> dict[str, Any]:
         "tenant_id": "test-tenant",
         "user_id": "test-user",
         "correlation_id": str(uuid.uuid4()),
-        "idempotency_key": None,
+        "idempotency_key": str(uuid.uuid4()),
         "payload": {
             "batch_id": str(uuid.uuid4()),
             "item_index": 0,

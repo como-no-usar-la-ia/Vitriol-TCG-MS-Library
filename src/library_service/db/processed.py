@@ -58,10 +58,10 @@ class ProcessedEventRepository:
         """
         await self._session.execute(
             text("""
-                INSERT INTO library_processed_event (event_id, consumer_name)
-                VALUES (:event_id, :consumer_name)
+                INSERT INTO library_processed_event (id, event_id, consumer_name)
+                VALUES (:id, :event_id, :consumer_name)
                 ON CONFLICT (event_id, consumer_name) DO NOTHING
             """),
-            {"event_id": event_id, "consumer_name": consumer_name},
+            {"id": str(uuid.uuid4()), "event_id": event_id, "consumer_name": consumer_name},
         )
         logger.debug(f"Marked event {event_id} as processed by {consumer_name}")

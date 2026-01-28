@@ -43,16 +43,20 @@ class OutboxRepository:
         Args:
             event: Event envelope to insert
         """
+        import json
+
         outbox_id = uuid.uuid4()
 
         await self._session.execute(
             text("""
                 INSERT INTO library_outbox_event (
                     id, event_id, event_type, schema_version, occurred_at, producer,
-                    tenant_id, user_id, correlation_id, idempotency_key, payload
+                    tenant_id, user_id, correlation_id, idempotency_key, payload,
+                    published, failed_attempts
                 ) VALUES (
                     :id, :event_id, :event_type, :schema_version, :occurred_at, :producer,
-                    :tenant_id, :user_id, :correlation_id, :idempotency_key, :payload
+                    :tenant_id, :user_id, :correlation_id, :idempotency_key, :payload,
+                    :published, :failed_attempts
                 )
             """),
             {
@@ -66,7 +70,9 @@ class OutboxRepository:
                 "user_id": event.user_id,
                 "correlation_id": event.correlation_id,
                 "idempotency_key": event.idempotency_key,
-                "payload": event.model_dump_json(exclude_none=True),
+                "payload": json.dumps(event.payload),
+                "published": False,
+                "failed_attempts": 0,
             },
         )
         logger.debug(f"Inserted outbox event {event.event_id} ({event.event_type})")
@@ -102,7 +108,7 @@ class OutboxRepository:
 
             events.append(
                 OutboxEventRow(
-                    id=uuid.UUID(row[0]),
+                    id=uuid.UUID(str(row[0])),
                     event_type=row[1],
                     payload=payload,
                     published_at=None,

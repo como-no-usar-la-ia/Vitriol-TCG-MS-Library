@@ -89,48 +89,63 @@ class OutboxRelay:
         Returns:
             Number of events published
         """
-        from library_service.database import get_session_factory
+        # Handle both session_factory()() pattern and direct session pattern
+        factory_result = self._session_factory()
+        if callable(factory_result):
+            async with factory_result() as session:
+                return await self._process_batch(session)
+        else:
+            async with factory_result as session:
+                return await self._process_batch(session)
 
-        async with get_session_factory()() as session:
-            repo = OutboxRepository(session)
-            events = await repo.get_unpublished(limit=self._batch_size)
+    async def _process_batch(self, session) -> int:
+        """Process a batch of events.
 
-            if not events:
-                return 0
+        Args:
+            session: Database session
 
-            published = 0
-            for event in events:
-                try:
-                    # Publish to NATS
-                    # Subject is derived from event_type (e.g., evt.library.item_added.v1)
-                    subject = event.event_type
-                    await self._js.publish(
-                        subject=subject,
-                        payload=json.dumps(event.payload).encode(),
-                        headers={
-                            "event_id": str(event.payload.get("event_id", "")),
-                            "event_type": event.event_type,
-                        },
-                    )
+        Returns:
+            Number of events published
+        """
+        repo = OutboxRepository(session)
+        events = await repo.get_unpublished(limit=self._batch_size)
 
-                    # Mark as published
-                    await repo.mark_published(event.id)
-                    published += 1
-                    logger.debug(f"Published event {event.payload.get('event_id')} to {subject}")
+        if not events:
+            return 0
 
-                    # Commit per event to avoid losing marks on crash
-                    await session.commit()
+        published = 0
+        for event in events:
+            try:
+                # Publish to NATS
+                # Subject is derived from event_type (e.g., evt.library.item_added.v1)
+                subject = event.event_type
+                await self._js.publish(
+                    subject=subject,
+                    payload=json.dumps(event.payload).encode(),
+                    headers={
+                        "event_id": str(event.payload.get("event_id", "")),
+                        "event_type": event.event_type,
+                    },
+                )
 
-                except Exception as e:
-                    logger.error(f"Failed to publish event {event.id}: {e}")
-                    await session.rollback()
-                    await repo.increment_retry(event.id, str(e))
-                    await session.commit()
+                # Mark as published
+                await repo.mark_published(event.id)
+                published += 1
+                logger.debug(f"Published event {event.payload.get('event_id')} to {subject}")
 
-            if published > 0:
-                logger.info(f"Published {published} events")
+                # Commit per event to avoid losing marks on crash
+                await session.commit()
 
-            return published
+            except Exception as e:
+                logger.error(f"Failed to publish event {event.id}: {e}")
+                await session.rollback()
+                await repo.increment_retry(event.id, str(e))
+                await session.commit()
+
+        if published > 0:
+            logger.info(f"Published {published} events")
+
+        return published
 
     async def _move_poison_messages(self) -> None:
         """Move poison messages (failed_attempts >= 5) to outbox_poison table.
@@ -138,9 +153,7 @@ class OutboxRelay:
         This should be called periodically to clean up failed events.
         """
         try:
-            from library_service.database import get_session_factory
-
-            async with get_session_factory()() as session:
+            async with self._session_factory()() as session:
                 repo = OutboxRepository(session)
                 moved = await repo.move_to_poison(limit=100)
                 if moved > 0:
