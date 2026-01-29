@@ -17,12 +17,17 @@ pytest tests/ -v --cov=src/library_service --cov-report=html
 
 ```
 tests/
-├── conftest.py          # Fixtures compartidas
-├── test_repository.py   # Tests de repositorios
-├── test_handlers.py     # Tests de handlers
-├── test_api.py          # Tests de API HTTP
-└── test_nats.py         # Tests de integración NATS
+├── conftest.py              # Fixtures compartidas
+├── test_repository.py       # Tests de repositorios (14 tests)
+├── test_handlers.py         # Tests de handlers (8 tests)
+├── test_api.py              # Tests de API HTTP de items (13 tests)
+├── test_locations_api.py    # Tests de API HTTP de locations (21 tests)
+├── test_advanced_filters.py # Tests de filtros avanzados (5 tests)
+├── test_observability.py    # Tests de observabilidad (9 tests)
+└── test_nats.py             # Tests de integración NATS (9 tests)
 ```
+
+**Total: 79 tests pasando**
 
 ## Fixtures
 
@@ -225,6 +230,194 @@ async def test_list_items_filters_by_foil(client, db_session):
     assert response.status_code == 200
     data = response.json()
     assert all(item["is_foil"] for item in data["items"])
+```
+
+## Tests de Locations API
+
+### Test: create_location
+
+```python
+async def test_create_location(http_client: AsyncClient) -> None:
+    response = await http_client.post(
+        "/library/locations",
+        json={
+            "name": "Binder 1",
+            "description": "Red binder",
+            "location_type": "binder",
+        },
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    assert response.status_code == 201
+    data = response.json()
+    assert data["name"] == "Binder 1"
+    assert data["location_type"] == "binder"
+```
+
+### Test: update_item_location
+
+```python
+async def test_update_item_location(http_client: AsyncClient) -> None:
+    # Crear location
+    location_response = await http_client.post(
+        "/library/locations",
+        json={"name": "Binder 1"},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    location = location_response.json()
+
+    # Crear item
+    item_response = await http_client.post(
+        "/library/items",
+        json={"catalog_card_id": "lightning-bolt", "quantity": 4},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    item = item_response.json()
+
+    # Mover item a location
+    response = await http_client.put(
+        f"/library/items/{item['id']}/location",
+        json={"location_id": location["id"]},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["location_id"] == location["id"]
+    assert data["location_name"] == "Binder 1"
+```
+
+### Test: delete_location_with_items_fails
+
+```python
+async def test_delete_location_with_items_fails(http_client: AsyncClient) -> None:
+    # Crear location
+    location_response = await http_client.post(
+        "/library/locations",
+        json={"name": "Binder 1"},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    location = location_response.json()
+
+    # Crear item y mover a location
+    item_response = await http_client.post(
+        "/library/items",
+        json={"catalog_card_id": "lightning-bolt", "quantity": 4},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    item = item_response.json()
+
+    await http_client.put(
+        f"/library/items/{item['id']}/location",
+        json={"location_id": location["id"]},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+
+    # Intentar eliminar location con items
+    response = await http_client.delete(
+        f"/library/locations/{location['id']}",
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+    assert response.status_code == 400
+    assert "items" in response.json()["detail"].lower()
+```
+
+## Tests de Filtros Avanzados
+
+### Test: filter_by_set_code
+
+```python
+async def test_filter_by_set_code(http_client: AsyncClient, sample_catalog_item) -> None:
+    # Crear items con diferentes set_code
+    await http_client.post(
+        "/library/items",
+        json={"catalog_card_id": "card-1", "quantity": 1},
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+
+    response = await http_client.get(
+        "/library?set_code=dmu",
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert all(item["set_code"] == "dmu" for item in data["items"])
+```
+
+### Test: filter_by_colors
+
+```python
+async def test_filter_by_colors(http_client: AsyncClient) -> None:
+    # Crear items con colores
+    # ...
+
+    # Filtrar por azules
+    response = await http_client.get(
+        "/library?colors=U",
+        headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
+    )
+
+    assert response.status_code == 200
+    # Verificar que todos los items son azules
+```
+
+## Tests de Observabilidad
+
+### Test: health_check
+
+```python
+async def test_health_check(http_client: AsyncClient) -> None:
+    response = await http_client.get("/health")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "healthy"
+    assert data["service"] == "library-service"
+    assert "timestamp" in data
+    assert "version" in data
+```
+
+### Test: metrics_endpoint
+
+```python
+async def test_metrics_endpoint(http_client: AsyncClient) -> None:
+    response = await http_client.get("/metrics")
+
+    assert response.status_code == 200
+    data = response.json()
+
+    # Verificar estructura
+    assert "uptime_seconds" in data
+    assert "total_requests" in data
+    assert "endpoints" in data
+    assert "consumers" in data
+
+    # Verificar que uptime es positivo
+    assert data["uptime_seconds"] >= 0
+```
+
+### Test: rate_limit_headers_on_success
+
+```python
+async def test_rate_limit_headers_on_success(http_client: AsyncClient) -> None:
+    response = await http_client.get(
+        "/library",
+        headers={
+            "X-Tenant-ID": "test-tenant",
+            "X-User-ID": "test-user",
+        },
+    )
+
+    assert response.status_code == 200
+    assert "X-RateLimit-Limit" in response.headers
+    assert "X-RateLimit-Remaining" in response.headers
+    assert "X-RateLimit-Reset" in response.headers
+
+    # Parse valores
+    limit = int(response.headers["X-RateLimit-Limit"])
+    remaining = int(response.headers["X-RateLimit-Remaining"])
+
+    assert limit > 0
+    assert remaining >= 0
 ```
 
 ## Tests de NATS

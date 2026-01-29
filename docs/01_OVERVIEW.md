@@ -55,6 +55,8 @@ Biblioteca de un usuario. Una por (tenant_id, user_id).
 
 ### LibraryLocation
 Ubicaciones físicas dentro de una biblioteca (binders, cajas, etc.).
+- **Estado:** ✅ Implementado (CRUD completo + items por location)
+- **Tipos:** binder, box, sleeve, folder, storage, deck_box, trade_binder, other
 
 ### LibraryItem
 Carta individual en la colección. La unicidad se define por:
@@ -95,34 +97,74 @@ Todas las consultas filtran por `tenant_id` para aislar datos entre tenants.
 
 **Última actualización:** 2026-01-28
 
+### Tests Completados ✅
+
+| Categoría | Tests | Estado |
+|-----------|-------|--------|
+| HTTP API (items) | 13/13 | ✅ 100% pasando |
+| HTTP API (locations) | 21/21 | ✅ 100% pasando |
+| Handlers | 8/8 | ✅ 100% pasando |
+| Repository | 14/14 | ✅ 100% pasando |
+| NATS Integration | 9/9 | ✅ 100% pasando |
+| Advanced Filters | 5/5 | ✅ 100% pasando |
+| Observability | 9/9 | ✅ 100% pasando |
+| **TOTAL** | **79/79** | ✅ **100%** |
+
 ### Componentes Implementados ✅
 
-| Componente | Estado | Tests |
-|------------|--------|-------|
-| HTTP API | ✅ Completo | 3/3 tests pasando |
-| Repositories | ✅ Completo | Todos los tests pasan |
-| NATS Consumer | ✅ Completo | 2/2 tests pasando (sin DB) |
-| NATS DLQ Consumer | ✅ Completo | 1/1 test pasando (sin DB) |
-| Outbox Relay | ✅ Completo | 1/1 test pasando (sin DB) |
-| Handlers | ✅ Completo | Idempotencia implementada |
-| **Total NATS Tests** | ⏳ | **5/9 verificados** (4 requieren DB para validar) |
+| Componente | Estado | Descripción |
+|------------|--------|-------------|
+| HTTP API (items) | ✅ Completo | Endpoints CRUD completos con tests |
+| HTTP API (locations) | ✅ Completo | CRUD locations + items por location |
+| Repositories | ✅ Completo | Todas las operaciones con tests |
+| NATS Consumer | ✅ Completo | Consume catalog.resolved events |
+| NATS DLQ Consumer | ✅ Completo | Monitorea cola de dead letter |
+| Outbox Relay | ✅ Completo | Publica eventos reliable |
+| Handlers | ✅ Completo | Procesa eventos con idempotencia |
+| Test Infrastructure | ✅ Completo | 65/65 tests pasando, DB aislada | |
 
 ### Correcciones Aplicadas (2026-01-28)
 
-Se corrigieron problemas de "tight loops" que causaban consumo de 100% CPU:
+#### Sesión 1 - Tests NATS
+1. **Modelo `ProcessedEvent`** - Agregada `UniqueConstraint(event_id, consumer_name)`
+2. **Modelo `OutboxEvent.schema_version`** - Cambiado de `String` a `Integer`
+3. **`OutboxRepository.insert()`** - Agregados campos `published` y `failed_attempts`
+4. **`ProcessedEventRepository.mark_processed()`** - Agregado campo `id`
+5. **`OutboxRelay._publish_pending()`** - Usa `self._session_factory` correctamente
+6. **`OutboxRepository.get_unpublished()`** - Conversión de UUID asyncpg
+7. **Tests y fixtures** - Valores correctos para schema_version y campos __REDACTADO_AUTH__s
 
-1. **DLQ Consumer:** Agregada pausa de 0.05s después de procesar mensajes
-2. **Main Consumer:** Agregada pausa de 0.05s después de procesar mensajes
-3. **Tests:** Corregidos mocks para usar `AsyncMock` correctamente
+#### Sesión 2 - Todos los Tests
+8. **Override de dependencia DB** - Tests API usan DB de pruebas vía `dependency_overrides`
+9. **Limpieza de datos entre tests** - `db_session` limpia todas las tablas
+10. **UUID válido en test** - `test_handle_accumulates_quantity` corregido
 
-**Ver detalle:** [Plan de Correcciones](05_PLAN_CORRECCIONES.md)
+**Ver detalles:**
+- [Plan de Correcciones](05_PLAN_CORRECCIONES.md)
+- [Problemas de Tests](06_PROBLEMAS_TESTS.md)
 
 ### Próximos Pasos
 
-1. Completar implementación de locations
-2. Implementar filtros avanzados en API
-3. Agregar métricas de consumer lag
-4. Implementar rate limiting por tenant
+#### ✅ Completados (2026-01-28)
+
+1. **✅ Filtros Avanzados en API**
+   - [x] Filtro por rango de precios (min_price, max_price)
+   - [x] Filtro por set_code
+   - [x] Filtro por colores (MTG: U, W, B, R, G, C)
+   - [x] Tests de filtros avanzados
+
+2. **✅ Observabilidad**
+   - [x] Endpoint /health con versión y timestamp
+   - [x] Endpoint /metrics con métricas de consumo
+   - [x] Rate limiting por tenant con sliding window
+   - [x] Headers X-RateLimit-* en respuestas
+
+#### Pendientes de Implementar
+
+3. **⏳ BFF API Gateway**
+   - [ ] Unified API entry point
+   - [ ] Authentication & authorization (JWT)
+   - [ ] Request routing
 
 ## Tecnologías
 
@@ -138,7 +180,8 @@ Se corrigieron problemas de "tight loops" que causaban consumo de 100% CPU:
 ```
 src/library_service/
 ├── api/              # Rutas y dependencias HTTP
-│   ├── routes.py     # Endpoints de Library
+│   ├── routes.py     # Endpoints de Library (items + locations)
+│   ├── schemas.py    # Schemas Pydantic para requests/responses
 │   └── dependencies.py # Dependencias de FastAPI
 ├── db/               # Acceso a datos
 │   ├── outbox.py     # Repositorio de outbox
@@ -151,8 +194,6 @@ src/library_service/
 │   ├── dlq_consumer.py # Consumer de DLQ
 │   ├── publisher.py  # Outbox relay
 │   └── handlers.py   # Handler de eventos
-├── services/         # Lógica de negocio
-│   └── library.py    # LibraryService
 ├── config.py         # Configuración (pydantic-settings)
 ├── database.py       # Session factory
 └── main.py           # Entry point FastAPI
@@ -162,5 +203,9 @@ src/library_service/
 
 - [Integración NATS](03_NATS.md) - Guía completa de NATS
 - [Guía de Tests](04_TESTS.md) - Cómo escribir y ejecutar tests
+- [API HTTP](02_API.md) - Endpoints disponibles (items + locations)
+- [Observabilidad](09_OBSERVABILIDAD.md) - Métricas, rate limiting y health checks ✅ NUEVO
+- [Filtros Avanzados](08_FILTROS_AVANZADOS.md) - Filtros por set, colores, precio ✅ COMPLETADO
 - [Plan de Correcciones](05_PLAN_CORRECCIONES.md) - Correcciones aplicadas
-- [API HTTP](02_API.md) - Endpoints disponibles
+- [Problemas de Tests](06_PROBLEMAS_TESTS.md) - Problemas y soluciones
+- [Plan Locations](07_PLAN_LOCATIONS.md) - Plan de locations ✅ COMPLETADO

@@ -80,6 +80,25 @@ La documentación interactiva de la API está disponible en:
 - Swagger UI: `http://localhost:8002/docs`
 - ReDoc: `http://localhost:8002/redoc`
 
+### Filtros Avanzados (Nuevos)
+
+Los endpoints de listado (`GET /library` y `GET /library/locations/{id}/items`) ahora soportan filtros avanzados que requieren join con el catálogo:
+
+- **`set_code`**: Filtrar por código de set (ej: "dmu", "neo")
+- **`colors`**: Filtrar por identidad de color, separados por coma (ej: "U,B" para cartas UB)
+  - Colores válidos: W, U, B, R, G, C
+- **`min_price`**: Precio mínimo en USD
+- **`max_price`**: Precio máximo en USD
+
+**Ejemplos:**
+```bash
+# Cartas azules de Dominaria United
+GET /library?set_code=dmu&colors=U
+
+# Cartas entre $1 y $5
+GET /library?min_price=1.00&max_price=5.00
+```
+
 ## Arquitectura
 
 ```

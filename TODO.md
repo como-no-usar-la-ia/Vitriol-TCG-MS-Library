@@ -1,92 +1,196 @@
 # Library Service - Pendientes para Próxima Sesión
 
 **Fecha:** 2026-01-28
-**Estado:** ✅ Tests NATS completados (9/9 pasando)
+**Estado:** ✅ **Observabilidad Completada (79/79 tests pasando)**
 
 ---
 
-## Resumen Rápido
+## ✅ Logros de Esta Sesión
 
-El Library Service tiene la integración NATS completamente implementada y probada.
+### 1. Observabilidad Completada ✅
 
-**Tests actuales:** 9/9 pasando ✅
+**Features implementadas:**
+- Endpoint `/health` con versión y timestamp
+- Endpoint `/metrics` con métricas de consumo y performance
+- Rate limiting por tenant (60 req/min con burst allowance)
+- Headers `X-RateLimit-*` en todas las respuestas
+- Consumer metrics con lag calculation
+- 9 nuevos tests de observabilidad
+
+**Archivos creados:**
+- `src/library_service/api/metrics.py` - MetricsRegistry y MetricsMiddleware
+- `src/library_service/api/rate_limit.py` - RateLimiter con sliding window
+- `tests/test_observability.py` - 9 tests
+- `docs/09_OBSERVABILIDAD.md` - Documentación completa
+
+**Tests:** 79/79 pasando ✅
+
+### 2. Filtros Avanzados Completados ✅
+
+**Features implementadas:**
+- Filtro por `set_code` (ej: "dmu", "neo")
+- Filtro por `colors` (ej: "U,B" para cartas azules y negras)
+- Filtro por rango de precios (`min_price`, `max_price`)
+- Validación de colores MTG válidos (W, U, B, R, G, C)
+- 5 nuevos tests de filtros avanzados
+
+**Tests:** 70/70 pasando ✅ (antes de observabilidad)
 
 ---
 
-## Tests Completados (2026-01-28)
+## 📊 Estado Actual de Tests
 
-| Test | Descripción |
-|------|-------------|
-| `test_nats_service_manager` | ✅ Lifecycle del NatsServiceManager |
-| `test_consumer_stops_respectfully` | ✅ Consumer respeta señal de stop |
-| `test_outbox_relay_publishes_events` | ✅ Outbox relay publica eventos |
-| `test_handler_processes_message` | ✅ Handler procesa mensajes correctamente |
-| `test_outbox_relay_respects_running_flag` | ✅ Outbox relay respeta flag running |
-| `test_nats_client_generates_unique_id` | ✅ Generación de client ID único |
-| `test_dlq_consumer_stops_respectfully` | ✅ DLQ consumer respeta señal de stop |
-| `test_processed_repository_idempotency` | ✅ Idempotencia de processed events |
-| `test_outbox_repository_increment_retry` | ✅ Incremento de reintentos en outbox |
+| Categoría | Tests | Estado |
+|-----------|-------|--------|
+| API (items) | 13 | ✅ Passing |
+| API (locations) | 21 | ✅ Passing |
+| Handlers | 8 | ✅ Passing |
+| Repository | 14 | ✅ Passing |
+| NATS Integration | 9 | ✅ Passing |
+| Advanced Filters | 5 | ✅ Passing |
+| Observability | 9 | ✅ Passing |
+| **TOTAL** | **79** | ✅ **100%** |
 
 ---
 
-## Comandos Útiles
+## 🎯 Próximos Pasos (Prioridad)
+
+### 1. ⏳ BFF API Gateway (Futuro Microservicio)
+
+**Nuevo microservicio independiente:**
+- Unified API entry point para todos los servicios
+- Authentication & authorization (JWT/OAuth)
+- Request routing a servicios internos
+- Rate limiting global
+- API versioning
+
+**Tiempo estimado:** 8-10 horas
+
+### 2. ⏳ Optimizaciones Opcionales
+
+**Performance:**
+- [ ] Índices en `catalog_item` para filtros avanzados
+- [ ] Caching de respuestas con Redis
+- [ ] Connection pooling optimization
+
+**Métricas Avanzadas:**
+- [ ] Prometheus exporter
+- [ ] OpenTelemetry integration
+- [ ] Custom dashboards (Grafana)
+
+**Infraestructura:**
+- [ ] Mover rate limiter a Redis (multi-instance support)
+- [ ] Distributed tracing
+- [ ] Alertas basadas en métricas
+
+---
+
+## 📁 Archivos de Referencia
+
+### Documentación Actualizada
+
+| Archivo | Contenido |
+|---------|-----------|
+| `docs/01_OVERVIEW.md` | Visión general (actualizado a 79/79 tests) |
+| `docs/02_API.md` | API endpoints + rate limiting ✅ |
+| `docs/03_NATS.md` | Integración NATS |
+| `docs/04_TESTS.md` | Guía de tests (observabilidad agregada) |
+| `docs/08_FILTROS_AVANZADOS.md` | Filtros avanzados ✅ |
+| `docs/09_OBSERVABILIDAD.md` | Observabilidad ✅ NUEVO |
+| `docs/05_PLAN_CORRECCIONES.md` | Correcciones aplicadas |
+| `docs/06_PROBLEMAS_TESTS.md` | Problemas y soluciones |
+| `docs/07_PLAN_LOCATIONS.md` | Locations ✅ COMPLETADO |
+
+### Archivos de Código
+
+| Archivo | Propósito |
+|---------|-----------|
+| `src/library_service/api/routes.py` | Endpoints HTTP |
+| `src/library_service/api/metrics.py` | ✅ NUEVO - MetricsRegistry |
+| `src/library_service/api/rate_limit.py` | ✅ NUEVO - RateLimiter |
+| `src/library_service/config.py` | Configuración |
+| `src/library_service/main.py` | FastAPI app + middleware |
+| `src/library_service/db/repository.py` | Operaciones de DB |
+| `src/library_service/nats/consumer.py` | Consumer con métricas |
+| `tests/conftest.py` | Fixtures + cleanup |
+| `tests/test_observability.py` | ✅ NUEVO - 9 tests |
+| `tests/test_advanced_filters.py` | 5 tests |
+
+---
+
+## 🔧 Comandos Útiles
 
 ```bash
-# Entrar al entorno virtual
+# Navegar al proyecto
 cd /home/desarrollador/ProyectoMagicTCG/microservices/library
+
+# Activar entorno virtual
 source .venv/bin/activate
 
-# Ejecutar todos los tests NATS
-pytest tests/test_nats.py -v
+# Ejecutar todos los tests
+pytest tests/ -v
 
-# Ejecutar un test específico
-pytest tests/test_nats.py::test_consumer_stops_respectfully -v
+# Ejecutar tests específicos
+pytest tests/test_observability.py -v
+pytest tests/test_advanced_filters.py -v
+pytest tests/test_api.py -v
+pytest tests/test_locations_api.py -v
 
-# Iniciar infraestructura
-cd /home/desarrollador/ProyectoMagicTCG/infra
-docker compose up -d
+# Ejecutar con coverage
+pytest tests/ --cov=src/library_service --cov-report=html
+
+# Iniciar servicio HTTP
+library-service serve
+
+# Iniciar consumer NATS
+library-service consumer
+
+# Verificar health
+curl http://localhost:8002/health
+
+# Ver métricas
+curl http://localhost:8002/metrics | jq
 ```
 
 ---
 
-## Correcciones Aplicadas (2026-01-28)
+## 📊 Resumen del Proyecto
 
-### Plan de Correcciones - TEST COMPLETADO ✅
+### Componentes Implementados ✅
 
-**Problemas resueltos:**
+| Componente | Estado |
+|------------|--------|
+| HTTP API (items) | ✅ CRUD completo |
+| HTTP API (locations) | ✅ CRUD completo + items por location |
+| Advanced Filters | ✅ set_code, colors, price range |
+| Observability | ✅ Health, Metrics, Rate Limiting |
+| Repositories | ✅ Operaciones completas |
+| NATS Consumer | ✅ Consume catalog.resolved + métricas |
+| NATS DLQ Consumer | ✅ Monitorea dead letter queue |
+| Outbox Relay | ✅ Publica eventos reliable |
+| Handlers | ✅ Procesa eventos con idempotencia |
+| Test Infrastructure | ✅ 79/79 tests, DB aislada |
 
-1. ✅ **Modelo `ProcessedEvent`** - Agregada `UniqueConstraint(event_id, consumer_name)`
-2. ✅ **Modelo `OutboxEvent.schema_version`** - Cambiado de `String` a `Integer`
-3. ✅ **`OutboxRepository.insert()`** - Agregados campos `published` y `failed_attempts` al INSERT
-4. ✅ **`ProcessedEventRepository.mark_processed()`** - Agregado campo `id` al INSERT
-5. ✅ **`OutboxRelay._publish_pending()`** - Ahora usa `self._session_factory` correctamente
-6. ✅ **`OutboxRepository.get_unpublished()`** - Conversión de UUID asyncpg a string
-7. ✅ **Tests y fixtures** - Corregidos para usar `schema_version: int` y `correlation_id`/`idempotency_key` válidos
+### Stack Tecnológico
 
-**Archivos modificados:**
-- `src/library_service/db/models.py` - UniqueConstraint en ProcessedEvent, Integer para schema_version
-- `src/library_service/db/outbox.py` - INSERT con todos los campos __REDACTADO_AUTH__s, UUID conversion
-- `src/library_service/db/processed.py` - INSERT con id
-- `src/library_service/nats/publisher.py` - Usa self._session_factory correctamente
-- `tests/conftest.py` - Fixture con idempotency_key válido
-- `tests/test_nats.py` - Tests con valores correctos
-
----
-
-## Próximos Pasos
-
-1. ⏳ Implementar locations (ubicaciones físicas)
-2. ⏳ Filtros avanzados en API
-3. ⏳ Métricas de consumer lag
-4. ⏳ Rate limiting por tenant
-5. ⏳ BFF API Gateway
-6. ⏳ Search Service
+- **Python 3.12+** con FastAPI
+- **SQLAlchemy 2.0** async con PostgreSQL
+- **NATS JetStream** para mensajería
+- **Pytest** con fixtures async
+- **Pydantic v2** para validación
+- **Sliding Window** para rate limiting
 
 ---
 
-## Documentación de Referencia
+## 🎯 Estado Global del Proyecto Multi-TCG
 
-- [Integración NATS](docs/03_NATS.md) - Guía completa de NATS
-- [Guía de Tests](docs/04_TESTS.md) - Cómo escribir tests
-- [Plan de Correcciones](docs/05_PLAN_CORRECCIONES.md) - Correcciones aplicadas (2026-01-28)
-- [Overview](docs/01_OVERVIEW.md) - Visión general del servicio
+| Microservice | Status |
+|--------------|--------|
+| Event Schemas Package | ✅ Complete |
+| Catalog Service | ✅ Complete (74/74 tests) |
+| **Library Service** | ✅ **Observabilidad completa (79/79 tests)** |
+| Search Service | ⏳ Pending |
+| BFF API Gateway | ⏳ Pending |
+| Ingest Service | ⏳ Pending |
+| Vector Indexer | ⏳ Pending |
+| Deckbuilder | ⏳ Pending |
