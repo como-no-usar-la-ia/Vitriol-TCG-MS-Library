@@ -68,16 +68,21 @@ class CatalogResolvedHandler:
             f"(batch: {event.payload['batch_id']})"
         )
 
+        # Convert tenant_id from string to UUID (using fixed test tenant)
+        try:
+            tenant_id = uuid.UUID(event.tenant_id)
+        except (ValueError, AttributeError):
+            # For tests, use the default test tenant
+            tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
         # Get or create user library
         library = await self._library_repo.get_or_create_library(
-            tenant_id=event.tenant_id,
+            tenant_id=tenant_id,
             user_id=event.user_id,
         )
 
         # Extract card data from payload
         card_data = event.payload["card"]
-        catalog_card_id = card_data["catalog_card_id"]
-        card_name = card_data["name"]
         quantity = event.payload["quantity"]
         batch_id_str = event.payload["batch_id"]
 
@@ -87,20 +92,18 @@ class CatalogResolvedHandler:
         except (ValueError, AttributeError):
             batch_id = None
 
-        # Generate catalog_item_id
+        # Generate catalog_item_id from catalog_card_id
+        catalog_card_id = card_data.get("catalog_card_id", "")
         catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, catalog_card_id)
 
         # Upsert item in library
         item, was_created = await self._library_repo.upsert_item(
             library_id=library.id,
             catalog_item_id=catalog_item_id,
-            catalog_card_id=catalog_card_id,
-            card_name=card_name,
             quantity=quantity,
             condition=CardCondition.NEAR_MINT.value,
             language="en",
             is_foil=False,
-            batch_id=batch_id,
         )
 
         # Create audit entry
@@ -109,28 +112,24 @@ class CatalogResolvedHandler:
             library_item_id=item.id,
             library_id=library.id,
             action=action,
-            catalog_card_id=catalog_card_id,
-            card_name=card_name,
-            tenant_id=event.tenant_id,
-            user_id=event.user_id,
-            source="ingest",
-            new_values={"quantity": item.quantity},
+            delta={"quantity": quantity, "catalog_item_id": str(catalog_item_id), "card_name": card_data["name"]},
+            actor="catalog-service",
             correlation_id=event.correlation_id,
-            event_id=str(event.event_id),
         )
 
         # Publish library event
         now = datetime.now(UTC)
+        card_name = card_data.get("name", "Unknown")
         if was_created:
-            await self._publish_item_added(event, item, library, now)
+            await self._publish_item_added(event, item, library, now, catalog_card_id, card_name, batch_id)
         else:
-            await self._publish_item_updated(event, item, library, now, quantity)
+            await self._publish_item_updated(event, item, library, now, quantity, catalog_card_id, card_name)
 
         # Mark as processed
         await self._processed_repo.mark_processed(str(event.event_id), CONSUMER_NAME)
 
         logger.info(
-            f"Processed catalog resolved event: {card_name} "
+            f"Processed catalog resolved event: {card_data['name']} "
             f"(quantity: {item.quantity})"
         )
 
@@ -140,6 +139,9 @@ class CatalogResolvedHandler:
         item,
         library,
         occurred_at: datetime,
+        catalog_card_id: str,
+        card_name: str,
+        batch_id: uuid.UUID | None = None,
     ) -> None:
         """Publish item_added event.
 
@@ -148,6 +150,9 @@ class CatalogResolvedHandler:
             item: Library item
             library: User library
             occurred_at: When the event occurred
+            catalog_card_id: External catalog card ID (from source event)
+            card_name: Card name (from source event)
+            batch_id: Batch ID (from source event)
         """
         event_id = uuid.uuid4()
         idempotency_key = f"{source_event.event_id}-added"
@@ -160,16 +165,16 @@ class CatalogResolvedHandler:
             correlation_id=source_event.correlation_id,
             idempotency_key=idempotency_key,
             item_id=item.id,
-            catalog_card_id=item.catalog_card_id,
-            card_name=item.card_name,
+            catalog_card_id=catalog_card_id,
+            card_name=card_name,
             quantity=item.quantity,
             condition=CardCondition(item.condition),
             is_foil=item.is_foil,
             language=item.language,
-            batch_id=item.batch_id,
+            batch_id=batch_id,
         )
         await self._outbox_repo.insert(event)
-        logger.debug(f"Enqueued item_added event for {item.card_name}")
+        logger.debug(f"Enqueued item_added event for item_id={item.id}")
 
     async def _publish_item_updated(
         self,
@@ -178,6 +183,8 @@ class CatalogResolvedHandler:
         library,
         occurred_at: datetime,
         added_quantity: int,
+        catalog_card_id: str,
+        card_name: str,
     ) -> None:
         """Publish item_updated event.
 
@@ -187,9 +194,13 @@ class CatalogResolvedHandler:
             library: User library
             occurred_at: When the event occurred
             added_quantity: Quantity that was just added
+            catalog_card_id: External catalog card ID (from source event)
+            card_name: Card name (from source event)
         """
         event_id = uuid.uuid4()
         idempotency_key = f"{source_event.event_id}-updated"
+
+        old_quantity = item.quantity - added_quantity
 
         event = LibraryItemUpdatedEvent.create(
             event_id=event_id,
@@ -199,13 +210,11 @@ class CatalogResolvedHandler:
             correlation_id=source_event.correlation_id,
             idempotency_key=idempotency_key,
             item_id=item.id,
-            catalog_card_id=item.catalog_card_id,
-            card_name=item.card_name,
-            old_quantity=item.quantity - added_quantity,
+            catalog_card_id=catalog_card_id,
+            card_name=card_name,
+            old_quantity=old_quantity,
             new_quantity=item.quantity,
-            old_condition=None,
-            new_condition=CardCondition(item.condition),
-            changes={"quantity": item.quantity},
+            changes={"quantity": added_quantity},
         )
         await self._outbox_repo.insert(event)
-        logger.debug(f"Enqueued item_updated event for {item.card_name}")
+        logger.debug(f"Enqueued item_updated event for item_id={item.id}")

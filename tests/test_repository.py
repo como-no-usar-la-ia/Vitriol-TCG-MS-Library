@@ -13,14 +13,23 @@ from library_service.db.repository import LibraryRepository
 @pytest.mark.asyncio
 async def test_get_or_create_library_creates_new(db_session: AsyncSession) -> None:
     """Test creating a new library."""
+    from sqlalchemy import text
+
     repo = LibraryRepository(db_session)
 
+    # Create a tenant first
+    tenant_id = uuid.uuid4()
+    await db_session.execute(text("""
+        INSERT INTO tenant (id, code, name)
+        VALUES (:tid, :code, :name)
+    """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
+
     library = await repo.get_or_create_library(
-        tenant_id="tenant-1",
+        tenant_id=tenant_id,
         user_id="user-1",
     )
 
-    assert library.tenant_id == "tenant-1"
+    assert library.tenant_id == tenant_id
     assert library.user_id == "user-1"
     assert library.name == "My Collection"
 
@@ -88,15 +97,12 @@ async def test_upsert_item_creates_new(db_session: AsyncSession, sample_library:
     item, was_created = await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=catalog_item_id,
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=4,
     )
 
     assert was_created is True
     assert item.quantity == 4
-    assert item.card_name == "Lightning Bolt"
-    assert item.catalog_card_id == "scryfall-123"
+    assert item.catalog_item_id == catalog_item_id
 
 
 @pytest.mark.asyncio
@@ -109,8 +115,6 @@ async def test_upsert_item_updates_existing(db_session: AsyncSession, sample_lib
     item1, created1 = await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=catalog_item_id,
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=2,
     )
 
@@ -121,8 +125,6 @@ async def test_upsert_item_updates_existing(db_session: AsyncSession, sample_lib
     item2, created2 = await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=catalog_item_id,
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=3,
     )
 
@@ -141,8 +143,6 @@ async def test_find_existing_item(db_session: AsyncSession, sample_library: User
     await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=catalog_item_id,
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=4,
         condition="near_mint",
         language="en",
@@ -159,7 +159,7 @@ async def test_find_existing_item(db_session: AsyncSession, sample_library: User
     )
 
     assert found is not None
-    assert found.card_name == "Lightning Bolt"
+    assert found.catalog_item_id == catalog_item_id
 
 
 @pytest.mark.asyncio
@@ -175,8 +175,6 @@ async def test_find_existing_item_not_found_by_foil(
     await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=catalog_item_id,
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=4,
         is_foil=False,
     )
@@ -202,15 +200,11 @@ async def test_get_items(db_session: AsyncSession, sample_library: UserLibrary) 
     await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-1",
-        card_name="Card A",
         quantity=1,
     )
     await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-2",
-        card_name="Card B",
         quantity=2,
     )
 
@@ -221,30 +215,22 @@ async def test_get_items(db_session: AsyncSession, sample_library: UserLibrary) 
 
 
 @pytest.mark.asyncio
-async def test_get_items_with_search(db_session: AsyncSession, sample_library: UserLibrary) -> None:
-    """Test searching items by name."""
+async def test_get_items_with_tags(db_session: AsyncSession, sample_library: UserLibrary) -> None:
+    """Test items with tags."""
     repo = LibraryRepository(db_session)
 
-    # Create items
+    catalog_item_id = uuid.uuid4()
     await repo.upsert_item(
         library_id=sample_library.id,
-        catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-1",
-        card_name="Lightning Bolt",
+        catalog_item_id=catalog_item_id,
         quantity=1,
-    )
-    await repo.upsert_item(
-        library_id=sample_library.id,
-        catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-2",
-        card_name="Counterspell",
-        quantity=1,
+        tags=["red", "aggressive"],
     )
 
-    items, total = await repo.get_items(sample_library.id, search="Bolt")
+    items, total = await repo.get_items(sample_library.id)
 
     assert total == 1
-    assert items[0].card_name == "Lightning Bolt"
+    assert items[0].tags == ["red", "aggressive"]
 
 
 @pytest.mark.asyncio
@@ -256,8 +242,6 @@ async def test_update_item(db_session: AsyncSession, sample_library: UserLibrary
     item, _ = await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=4,
     )
 
@@ -277,8 +261,6 @@ async def test_delete_item(db_session: AsyncSession, sample_library: UserLibrary
     item, _ = await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=4,
     )
 
@@ -300,8 +282,6 @@ async def test_create_audit_entry(db_session: AsyncSession, sample_library: User
     item, _ = await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
         quantity=4,
     )
 
@@ -309,17 +289,12 @@ async def test_create_audit_entry(db_session: AsyncSession, sample_library: User
         library_item_id=item.id,
         library_id=sample_library.id,
         action="added",
-        catalog_card_id="scryfall-123",
-        card_name="Lightning Bolt",
-        tenant_id=sample_library.tenant_id,
-        user_id=sample_library.user_id,
-        source="test",
-        new_values={"quantity": 4},
+        delta={"quantity": 4, "catalog_item_id": str(item.catalog_item_id)},
+        actor="test-user",
     )
 
     assert audit.action == "added"
-    assert audit.card_name == "Lightning Bolt"
-    assert audit.source == "test"
+    assert audit.actor == "test-user"
 
 
 @pytest.mark.asyncio
@@ -331,15 +306,11 @@ async def test_get_stats(db_session: AsyncSession, sample_library: UserLibrary) 
     await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-1",
-        card_name="Card A",
         quantity=5,
     )
     await repo.upsert_item(
         library_id=sample_library.id,
         catalog_item_id=uuid.uuid4(),
-        catalog_card_id="scryfall-2",
-        card_name="Card B",
         quantity=3,
         is_foil=True,
     )

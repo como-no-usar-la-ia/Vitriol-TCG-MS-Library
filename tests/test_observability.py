@@ -39,22 +39,47 @@ async def test_metrics_endpoint(http_client: AsyncClient) -> None:
 
 @pytest.mark.asyncio
 async def test_metrics_consumer_endpoint(http_client: AsyncClient) -> None:
-    """Test consumer-specific metrics endpoint.
+    """Test that consumer metrics are tracked and available.
 
-    Note: The /metrics/consumer endpoint returns 404 as it's not implemented.
-    Consumer metrics are available in the main /metrics endpoint under 'consumers' key.
+    Consumer metrics are tracked in the MetricsRegistry and exposed
+    via the main /metrics endpoint under the 'consumers' key.
     """
-    response = await http_client.get("/metrics/consumer")
+    from library_service.api.metrics import MetricsRegistry, ConsumerMetrics
+    from datetime import datetime, timezone
 
-    # Endpoint not implemented yet - this is expected
-    # Consumer metrics are available in /metrics endpoint
-    assert response.status_code == 404
+    # Get the registry and add sample consumer metrics
+    registry = MetricsRegistry.get_instance()
+
+    # Create a sample consumer metric
+    sample_metrics = ConsumerMetrics(
+        stream_name="S_EVT",
+        consumer_name="library-service",
+        subject="evt.catalog.resolved.v1",
+        messages_processed=100,
+        messages_failed=2,
+        last_processed_at=datetime.now(timezone.utc),
+        oldest_message_age_seconds=5.5,
+        is_running=True,
+    )
+
+    # Update consumer metrics
+    registry.update_consumer_metrics("test-consumer", sample_metrics)
 
     # Verify consumer metrics are in the main metrics endpoint
     metrics_response = await http_client.get("/metrics")
     assert metrics_response.status_code == 200
     data = metrics_response.json()
+
+    # Verify consumers key exists and contains our test consumer
     assert "consumers" in data
+    assert "test-consumer" in data["consumers"]
+
+    # Verify the consumer metrics structure
+    consumer_data = data["consumers"]["test-consumer"]
+    assert consumer_data["stream_name"] == "S_EVT"
+    assert consumer_data["consumer_name"] == "library-service"
+    assert consumer_data["messages_processed"] == 100
+    assert consumer_data["is_running"] is True
 
 
 @pytest.mark.asyncio

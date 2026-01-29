@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import and_, delete, desc, Float, func, or_, select, text, update
@@ -42,14 +42,14 @@ class LibraryRepository:
 
     async def get_or_create_library(
         self,
-        tenant_id: str,
+        tenant_id: uuid.UUID,
         user_id: str,
         name: str = "My Collection",
     ) -> UserLibrary:
         """Get or create user library.
 
         Args:
-            tenant_id: Tenant identifier
+            tenant_id: Tenant UUID (must exist in tenant table)
             user_id: User identifier
             name: Library name (for new libraries)
 
@@ -168,7 +168,8 @@ class LibraryRepository:
         """
         # Build base query with optional catalog join for advanced filters
         needs_catalog_join = (
-            set_code is not None
+            search is not None
+            or set_code is not None
             or colors is not None
             or min_price is not None
             or max_price is not None
@@ -186,7 +187,12 @@ class LibraryRepository:
         # Apply filters
         conditions: list[Any] = []
         if search:
-            conditions.append(LibraryItem.card_name.ilike(f"%{search}%"))
+            # Search by canonical_name from catalog join (if available) or no filter
+            if CatalogItem is not None:
+                conditions.append(CatalogItem.canonical_name.ilike(f"%{search}%"))
+            else:
+                # If no catalog available, skip search filter
+                pass
         if condition:
             conditions.append(LibraryItem.condition == condition)
         if is_foil is not None:
@@ -292,14 +298,15 @@ class LibraryRepository:
         self,
         library_id: uuid.UUID,
         catalog_item_id: uuid.UUID,
-        catalog_card_id: str,
-        card_name: str,
         quantity: int,
         condition: str = CardCondition.NEAR_MINT.value,
         language: str = "en",
         is_foil: bool = False,
         location_id: uuid.UUID | None = None,
-        batch_id: uuid.UUID | None = None,
+        tags: list[str] | None = None,
+        notes: str | None = None,
+        purchase_price: int | None = None,
+        purchase_date: date | None = None,
     ) -> tuple[LibraryItem, bool]:
         """Insert or update a library item.
 
@@ -308,15 +315,16 @@ class LibraryRepository:
 
         Args:
             library_id: Library UUID
-            catalog_item_id: Catalog item UUID
-            catalog_card_id: External catalog card ID
-            card_name: Card name
+            catalog_item_id: Catalog item UUID (references catalog_item table)
             quantity: Quantity to add
             condition: Card condition
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
-            batch_id: Batch ID for tracking
+            tags: List of tags (optional)
+            notes: User notes (optional)
+            purchase_price: Purchase price in cents (optional)
+            purchase_date: Purchase date (optional)
 
         Returns:
             Tuple of (item, was_created)
@@ -336,7 +344,7 @@ class LibraryRepository:
             existing.updated_at = datetime.now(timezone.utc)
             await self._session.flush()
             logger.debug(
-                f"Updated item {existing.id}: {existing.card_name} "
+                f"Updated item {existing.id}: catalog_item_id={catalog_item_id} "
                 f"quantity {existing.quantity}"
             )
             return existing, False
@@ -346,18 +354,20 @@ class LibraryRepository:
                 library_id=library_id,
                 location_id=location_id,
                 catalog_item_id=catalog_item_id,
-                catalog_card_id=catalog_card_id,
-                card_name=card_name,
                 quantity=quantity,
                 condition=condition,
                 language=language,
                 is_foil=is_foil,
-                batch_id=batch_id,
+                tags=tags or [],
+                notes=notes,
+                purchase_price=purchase_price,
+                purchase_date=purchase_date,
             )
             self._session.add(item)
             await self._session.flush()
             logger.debug(
-                f"Created item {item.id}: {item.card_name} quantity {item.quantity}"
+                f"Created item {item.id}: catalog_item_id={catalog_item_id} "
+                f"quantity {item.quantity}"
             )
             return item, True
 
@@ -380,7 +390,13 @@ class LibraryRepository:
             return None
 
         for key, value in updates.items():
-            if hasattr(item, key) and value is not None:
+            if hasattr(item, key):
+                # Skip None values for non-nullable fields (except location_id which can be None)
+                if value is None and key != "location_id":
+                    current_value = getattr(item, key)
+                    # Don't set None for non-nullable fields
+                    if current_value is not None:
+                        continue
                 setattr(item, key, value)
 
         item.updated_at = datetime.now(timezone.utc)
@@ -409,16 +425,10 @@ class LibraryRepository:
         library_item_id: uuid.UUID,
         library_id: uuid.UUID,
         action: str,
-        catalog_card_id: str,
-        card_name: str,
-        tenant_id: str,
-        user_id: str,
-        source: str,
-        old_values: dict | None = None,
-        new_values: dict | None = None,
-        changes: dict | None = None,
+        delta: dict,
+        actor: str | None = None,
+        reason: str | None = None,
         correlation_id: str | None = None,
-        event_id: str | None = None,
     ) -> LibraryItemAudit:
         """Create an audit entry for item changes.
 
@@ -426,16 +436,10 @@ class LibraryRepository:
             library_item_id: Item UUID
             library_id: Library UUID
             action: Action (added, updated, removed)
-            catalog_card_id: Catalog card ID
-            card_name: Card name
-            tenant_id: Tenant ID
-            user_id: User ID
-            source: Source of change (ingest, manual, api)
-            old_values: Previous values
-            new_values: New values
-            changes: Diff of changes
+            delta: Change details (JSON)
+            actor: Who made the change
+            reason: Reason for change
             correlation_id: Correlation ID
-            event_id: Source event ID
 
         Returns:
             LibraryItemAudit instance
@@ -444,16 +448,10 @@ class LibraryRepository:
             library_item_id=library_item_id,
             library_id=library_id,
             action=action,
-            catalog_card_id=catalog_card_id,
-            card_name=card_name,
-            old_values=old_values,
-            new_values=new_values,
-            changes=changes,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            source=source,
+            delta=delta,
+            actor=actor,
+            reason=reason,
             correlation_id=correlation_id,
-            event_id=event_id,
         )
         self._session.add(audit)
         await self._session.flush()
@@ -476,7 +474,7 @@ class LibraryRepository:
         result = await self._session.execute(
             select(LibraryItemAudit)
             .where(LibraryItemAudit.library_id == library_id)
-            .order_by(desc(LibraryItemAudit.created_at))
+            .order_by(desc(LibraryItemAudit.occurred_at))
             .limit(limit)
         )
         return list(result.scalars().all())
@@ -700,7 +698,8 @@ class LibraryRepository:
         """
         # Build base query with optional catalog join for advanced filters
         needs_catalog_join = (
-            set_code is not None
+            search is not None
+            or set_code is not None
             or colors is not None
             or min_price is not None
             or max_price is not None
@@ -728,7 +727,12 @@ class LibraryRepository:
         # Apply filters
         conditions: list[Any] = []
         if search:
-            conditions.append(LibraryItem.card_name.ilike(f"%{search}%"))
+            # Search by canonical_name from catalog join (if available) or no filter
+            if CatalogItem is not None:
+                conditions.append(CatalogItem.canonical_name.ilike(f"%{search}%"))
+            else:
+                # If no catalog available, skip search filter
+                pass
         if condition:
             conditions.append(LibraryItem.condition == condition)
         if is_foil is not None:

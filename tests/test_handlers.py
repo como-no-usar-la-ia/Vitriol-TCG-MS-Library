@@ -1,6 +1,7 @@
 """Tests for NATS event handlers."""
 
 import json
+import uuid
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,16 +24,22 @@ async def test_handle_catalog_resolved_creates_item(
 
     # Verify item was created
     repo = LibraryRepository(db_session)
+    tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])
     library = await repo.get_or_create_library(
-        tenant_id=sample_catalog_resolved_event["tenant_id"],
+        tenant_id=tenant_id,
         user_id=sample_catalog_resolved_event["user_id"],
     )
 
     items, total = await repo.get_items(library_id=library.id)
 
     assert total == 1
-    assert items[0].card_name == "Lightning Bolt"
     assert items[0].quantity == 4
+    # Verify catalog_item_id was generated from catalog_card_id
+    expected_catalog_id = uuid.uuid5(
+        uuid.NAMESPACE_DNS,
+        sample_catalog_resolved_event["payload"]["card"]["catalog_card_id"]
+    )
+    assert items[0].catalog_item_id == expected_catalog_id
 
 
 @pytest.mark.asyncio
@@ -53,8 +60,9 @@ async def test_handle_is_idempotent(
 
     # Verify only one item was created
     repo = LibraryRepository(db_session)
+    tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])
     library = await repo.get_or_create_library(
-        tenant_id=sample_catalog_resolved_event["tenant_id"],
+        tenant_id=tenant_id,
         user_id=sample_catalog_resolved_event["user_id"],
     )
 
@@ -69,6 +77,8 @@ async def test_handle_creates_audit_entry(
     sample_catalog_resolved_event: dict,
 ) -> None:
     """Test that handling creates an audit entry."""
+    from library_service.db.models import AuditAction
+
     handler = CatalogResolvedHandler(db_session)
 
     await handler.handle(json.dumps(sample_catalog_resolved_event).encode())
@@ -76,17 +86,28 @@ async def test_handle_creates_audit_entry(
 
     # Verify audit entry
     repo = LibraryRepository(db_session)
+    tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])
     library = await repo.get_or_create_library(
-        tenant_id=sample_catalog_resolved_event["tenant_id"],
+        tenant_id=tenant_id,
         user_id=sample_catalog_resolved_event["user_id"],
     )
 
     audit_log = await repo.get_audit_log(library_id=library.id, limit=10)
 
     assert len(audit_log) == 1
-    assert audit_log[0].action == "added"
-    assert audit_log[0].card_name == "Lightning Bolt"
-    assert audit_log[0].source == "ingest"
+
+    # Check delta contains card_name from event payload
+    expected_card_name = sample_catalog_resolved_event["payload"]["card"]["name"]
+    assert audit_log[0].delta["card_name"] == expected_card_name
+
+    # Verify action is a valid AuditAction enum value
+    assert audit_log[0].action in {AuditAction.ADDED.value, AuditAction.UPDATED.value}
+
+    # Verify actor (this is a constant from the handler)
+    assert audit_log[0].actor == "catalog-service"
+
+    # Verify correlation_id matches event
+    assert audit_log[0].correlation_id == sample_catalog_resolved_event["correlation_id"]
 
 
 @pytest.mark.asyncio
@@ -95,8 +116,6 @@ async def test_handle_accumulates_quantity(
     sample_catalog_resolved_event: dict,
 ) -> None:
     """Test that multiple events for the same card accumulate quantity."""
-    import uuid
-
     handler = CatalogResolvedHandler(db_session)
 
     # First event
@@ -112,8 +131,9 @@ async def test_handle_accumulates_quantity(
 
     # Verify quantity accumulated
     repo = LibraryRepository(db_session)
+    tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])
     library = await repo.get_or_create_library(
-        tenant_id=sample_catalog_resolved_event["tenant_id"],
+        tenant_id=tenant_id,
         user_id=sample_catalog_resolved_event["user_id"],
     )
 
@@ -188,11 +208,12 @@ async def test_handle_creates_library_if_not_exists(
     from sqlalchemy import select
 
     handler = CatalogResolvedHandler(db_session)
+    tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])
 
     # Verify library doesn't exist yet
     result = await db_session.execute(
         select(UserLibrary).where(
-            UserLibrary.tenant_id == sample_catalog_resolved_event["tenant_id"],
+            UserLibrary.tenant_id == tenant_id,
             UserLibrary.user_id == sample_catalog_resolved_event["user_id"],
         )
     )
@@ -205,7 +226,7 @@ async def test_handle_creates_library_if_not_exists(
     # Verify library was created
     result = await db_session.execute(
         select(UserLibrary).where(
-            UserLibrary.tenant_id == sample_catalog_resolved_event["tenant_id"],
+            UserLibrary.tenant_id == tenant_id,
             UserLibrary.user_id == sample_catalog_resolved_event["user_id"],
         )
     )

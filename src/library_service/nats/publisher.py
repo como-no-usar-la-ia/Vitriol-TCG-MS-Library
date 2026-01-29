@@ -123,7 +123,7 @@ class OutboxRelay:
                     subject=subject,
                     payload=json.dumps(event.payload).encode(),
                     headers={
-                        "event_id": str(event.payload.get("event_id", "")),
+                        "event_id": str(event.event_id),
                         "event_type": event.event_type,
                     },
                 )
@@ -131,7 +131,7 @@ class OutboxRelay:
                 # Mark as published
                 await repo.mark_published(event.id)
                 published += 1
-                logger.debug(f"Published event {event.payload.get('event_id')} to {subject}")
+                logger.debug(f"Published event {event.event_id} to {subject}")
 
                 # Commit per event to avoid losing marks on crash
                 await session.commit()
@@ -148,7 +148,7 @@ class OutboxRelay:
         return published
 
     async def _move_poison_messages(self) -> None:
-        """Move poison messages (failed_attempts >= 5) to outbox_poison table.
+        """Move poison messages (retry_count >= 5) to outbox_poison table.
 
         This should be called periodically to clean up failed events.
         """
@@ -157,6 +157,6 @@ class OutboxRelay:
                 repo = OutboxRepository(session)
                 moved = await repo.move_to_poison(limit=100)
                 if moved > 0:
-                    logger.warning(f"Moved {moved} poison messages to library_outbox_poison table")
+                    logger.warning(f"Moved {moved} poison messages to outbox_poison_unified table")
         except Exception as e:
             logger.error(f"Failed to move poison messages: {e}")

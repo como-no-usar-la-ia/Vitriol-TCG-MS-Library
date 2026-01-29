@@ -4,8 +4,8 @@ import datetime
 import uuid
 from enum import StrEnum
 
-from sqlalchemy import DateTime, Integer, String, Text, func, UniqueConstraint
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Date, DateTime, Integer, String, Text, func, text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -39,12 +39,11 @@ class UserLibrary(Base):
 
     __tablename__ = "user_library"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    user_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(255), nullable=False, default="My Collection")
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    meta_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID, nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False, default="My Collection")
+    settings: Mapped[dict] = mapped_column(JSONB, nullable=False, default={})
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -75,7 +74,7 @@ class LibraryLocation(Base):
         nullable=True,
         comment="binder, box, sleeve, etc.",
     )
-    meta_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    meta: Mapped[dict] = mapped_column(JSONB, nullable=False, default={}, server_default="{}")
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -97,36 +96,44 @@ class LibraryItem(Base):
 
     __tablename__ = "library_item"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
     library_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     location_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True, index=True)
 
-    # Card identification
+    # Card identification - references catalog_item table
     catalog_item_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
-    catalog_card_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    card_name: Mapped[str] = mapped_column(String(255), nullable=False)
 
     # Card properties
     quantity: Mapped[int] = mapped_column(default=1, nullable=False)
     condition: Mapped[str] = mapped_column(
-        String(50),
+        String(20),
+        default=CardCondition.NEAR_MINT.value,
+        nullable=True,  # Made nullable since condition_enum is the actual constraint
+    )
+    condition_enum: Mapped[CardCondition] = mapped_column(
+        ENUM(
+            CardCondition.MINT.value,
+            CardCondition.NEAR_MINT.value,
+            CardCondition.LIGHTLY_PLAYED.value,
+            CardCondition.MODERATELY_PLAYED.value,
+            CardCondition.HEAVILY_PLAYED.value,
+            CardCondition.DAMAGED.value,
+            name="card_condition",
+            create_type=False,
+        ),
         default=CardCondition.NEAR_MINT.value,
         nullable=False,
     )
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     is_foil: Mapped[bool] = mapped_column(default=False, nullable=False)
 
-    # Pricing and tracking
-    purchase_price: Mapped[float | None] = mapped_column(nullable=True)
-    current_price: Mapped[float | None] = mapped_column(nullable=True)
-    last_price_update: Mapped[datetime.datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
-    )
+    # Tags and notes
+    tags: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False, default=[])
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Metadata
-    meta_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    batch_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True, index=True)
+    # Pricing
+    purchase_price: Mapped[int | None] = mapped_column(nullable=True)  # Stored as cents/integer
+    purchase_date: Mapped[datetime.date | None] = mapped_column(Date, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -143,7 +150,7 @@ class LibraryItem(Base):
 
     def __repr__(self) -> str:
         return (
-            f"<LibraryItem(id={self.id}, catalog_card_id={self.catalog_card_id}, "
+            f"<LibraryItem(id={self.id}, catalog_item_id={self.catalog_item_id}, "
             f"quantity={self.quantity})>"
         )
 
@@ -153,36 +160,32 @@ class LibraryItemAudit(Base):
 
     __tablename__ = "library_item_audit"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
     library_item_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     library_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
 
     # What changed
-    action: Mapped[str] = mapped_column(String(50), nullable=False)
-    catalog_card_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    card_name: Mapped[str] = mapped_column(String(255), nullable=False)
-
-    # Change details
-    old_values: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    new_values: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    changes: Mapped[dict | None] = mapped_column(
-        JSONB,
-        nullable=True,
-        comment="Diff of what changed",
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    action_enum: Mapped[AuditAction] = mapped_column(
+        ENUM(
+            AuditAction.ADDED.value,
+            AuditAction.UPDATED.value,
+            AuditAction.REMOVED.value,
+            name="audit_action",
+            create_type=False,
+        ),
+        default=AuditAction.ADDED.value,
+        nullable=False,
     )
+    delta: Mapped[dict] = mapped_column(JSONB, nullable=False)
 
     # Context
-    tenant_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    user_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    source: Mapped[str] = mapped_column(
-        String(100),
-        nullable=False,
-        comment="ingest, manual, api, etc.",
-    )
+    actor: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     correlation_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    event_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
 
-    created_at: Mapped[datetime.datetime] = mapped_column(
+    # Timestamp
+    occurred_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
@@ -196,14 +199,19 @@ class LibraryItemAudit(Base):
 
 
 class OutboxEvent(Base):
-    """Outbox pattern for reliable event publishing."""
+    """Outbox pattern for reliable event publishing (UNIFIED)."""
 
-    __tablename__ = "library_outbox_event"
+    __tablename__ = "outbox_event_unified"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("uuid_generate_v4()"),
+    )
+    service_name: Mapped[str] = mapped_column(String(50), nullable=False, default="library", index=True)
 
     # Event envelope (required fields)
-    event_id: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
+    event_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     occurred_at: Mapped[datetime.datetime] = mapped_column(
@@ -218,8 +226,10 @@ class OutboxEvent(Base):
     )
 
     # Partitioning and routing
+    topic: Mapped[str] = mapped_column(String(255), nullable=False)
+    partition_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     tenant_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    user_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     correlation_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
 
@@ -232,10 +242,8 @@ class OutboxEvent(Base):
         DateTime(timezone=True),
         nullable=True,
     )
-    failed_attempts: Mapped[int] = mapped_column(default=0, nullable=False)
-
-    # Error tracking
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_attempt_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -247,19 +255,29 @@ class OutboxEvent(Base):
         nullable=False,
     )
 
+    # Unique constraint
+    __table_args__ = (
+        UniqueConstraint("service_name", "event_id", name="uq_outbox_event_unified"),
+    )
+
     def __repr__(self) -> str:
-        return f"<OutboxEvent(id={self.id}, event_type={self.event_type}, published={self.published})>"
+        return f"<OutboxEvent(id={self.id}, service_name={self.service_name}, event_type={self.event_type}, published={self.published})>"
 
 
 class ProcessedEvent(Base):
-    """Track processed events for idempotency."""
+    """Track processed events for idempotency (UNIFIED)."""
 
-    __tablename__ = "library_processed_event"
+    __tablename__ = "processed_event_unified"
     __table_args__ = (
-        UniqueConstraint("event_id", "consumer_name", name="uq_processed_event"),
+        UniqueConstraint("service_name", "event_id", "consumer_name", name="uq_processed_event_unified"),
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True,
+        default=uuid.uuid4,
+        server_default=text("uuid_generate_v4()"),
+    )
+    service_name: Mapped[str] = mapped_column(String(50), nullable=False, default="library", index=True)
     event_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     consumer_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     processed_at: Mapped[datetime.datetime] = mapped_column(
@@ -269,4 +287,4 @@ class ProcessedEvent(Base):
     )
 
     def __repr__(self) -> str:
-        return f"<ProcessedEvent(event_id={self.event_id}, consumer_name={self.consumer_name})>"
+        return f"<ProcessedEvent(service_name={self.service_name}, event_id={self.event_id}, consumer_name={self.consumer_name})>"

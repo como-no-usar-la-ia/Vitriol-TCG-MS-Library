@@ -80,7 +80,7 @@ class ItemLocationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    card_name: str
+    catalog_item_id: uuid.UUID
     location_id: uuid.UUID | None
     location_name: str | None
 

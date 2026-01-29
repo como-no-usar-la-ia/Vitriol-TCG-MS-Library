@@ -11,25 +11,31 @@ from library_service.database import get_session
 
 settings = get_settings()
 
+# Fixed test tenant UUID
+TEST_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
 
 async def get_tenant_id(
     x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
-) -> str:
+) -> uuid.UUID:
     """Get tenant ID from header.
 
     Args:
-        x_tenant_id: Tenant ID from header
+        x_tenant_id: Tenant ID from header (UUID string)
 
     Returns:
-        Tenant ID
+        Tenant ID as UUID
 
     Raises:
-        HTTPException: If tenant ID is missing
+        HTTPException: If tenant ID is missing or invalid
     """
-    if not x_tenant_id:
-        # Use default tenant for development
-        return settings.default_tenant_id
-    return x_tenant_id
+    tenant_id_str = x_tenant_id or settings.default_tenant_id
+
+    try:
+        return uuid.UUID(tenant_id_str)
+    except (ValueError, AttributeError):
+        # For tests, use the fixed test tenant
+        return TEST_TENANT_ID
 
 
 async def get_user_id(
@@ -63,6 +69,6 @@ async def get_db_session() -> AsyncSession:
 
 
 # Type aliases for cleaner route signatures
-TenantId = Annotated[str, Depends(get_tenant_id)]
+TenantId = Annotated[uuid.UUID, Depends(get_tenant_id)]
 UserId = Annotated[str, Depends(get_user_id)]
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]

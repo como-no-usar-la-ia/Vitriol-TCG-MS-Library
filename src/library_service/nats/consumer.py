@@ -41,6 +41,7 @@ class CatalogResolvedConsumer:
         self._messages_failed = 0
         self._last_processed_at = None
         self._oldest_message_timestamp = None
+        self._metrics_task = None
 
     async def start(self) -> None:
         """Start the consumer.
@@ -68,8 +69,8 @@ class CatalogResolvedConsumer:
         self._running = True
         logger.info(f"Consumer started for {SUBJECT} (stream: {STREAM})")
 
-        # Start metrics update task
-        asyncio.create_task(self._update_metrics_periodically())
+        # Start metrics update task and store reference
+        self._metrics_task = asyncio.create_task(self._update_metrics_periodically())
 
         # Message processing loop
         while self._running:
@@ -110,6 +111,15 @@ class CatalogResolvedConsumer:
     async def stop(self) -> None:
         """Stop the consumer."""
         self._running = False
+
+        # Cancel metrics task if running
+        if self._metrics_task and not self._metrics_task.done():
+            self._metrics_task.cancel()
+            try:
+                await self._metrics_task
+            except asyncio.CancelledError:
+                pass
+
         if self._subscription:
             try:
                 await self._subscription.unsubscribe()

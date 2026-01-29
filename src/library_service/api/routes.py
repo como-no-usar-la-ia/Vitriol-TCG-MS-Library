@@ -30,12 +30,14 @@ class LibraryItemResponse(BaseModel):
     """Library item response."""
 
     id: uuid.UUID
-    catalog_card_id: str
-    card_name: str
+    catalog_item_id: uuid.UUID
     quantity: int
     condition: str
+    condition_enum: str
     language: str
     is_foil: bool
+    tags: list[str]
+    notes: str | None
     created_at: str
     updated_at: str
 
@@ -151,14 +153,16 @@ async def list_library(
         items=[
             LibraryItemResponse(
                 id=item.id,
-                catalog_card_id=item.catalog_card_id,
-                card_name=item.card_name,
+                catalog_item_id=item.catalog_item_id,
                 quantity=item.quantity,
-                condition=item.condition,
+                condition=item.condition or "",
+                condition_enum=item.condition_enum if item.condition_enum else "near_mint",
                 language=item.language,
                 is_foil=item.is_foil,
-                created_at=item.created_at.isoformat(),
-                updated_at=item.updated_at.isoformat(),
+                tags=item.tags or [],
+                notes=item.notes,
+                created_at=item.created_at.isoformat() if item.created_at else "",
+                updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
             for item in items
         ],
@@ -202,15 +206,13 @@ async def create_item(
     # Get or create library
     library = await repo.get_or_create_library(tenant_id, user_id)
 
-    # Generate a temporary catalog_item_id for manual entries
-    catalog_item_id = uuid.uuid4()
+    # Generate catalog_item_id from catalog_card_id (consistent with handler)
+    catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, request.catalog_card_id)
 
     # Create item
     item, was_created = await repo.upsert_item(
         library_id=library.id,
         catalog_item_id=catalog_item_id,
-        catalog_card_id=request.catalog_card_id,
-        card_name=request.catalog_card_id,  # Use catalog_card_id as name for now
         quantity=request.quantity,
         condition=request.condition.value,
         language=request.language,
@@ -222,17 +224,12 @@ async def create_item(
         library_item_id=item.id,
         library_id=library.id,
         action="added",
-        catalog_card_id=request.catalog_card_id,
-        card_name=request.catalog_card_id,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        source="api",
-        new_values={
+        delta={
             "quantity": request.quantity,
-            "condition": request.condition.value,
-            "language": request.language,
-            "is_foil": request.is_foil,
+            "catalog_item_id": str(catalog_item_id),
+            "catalog_card_id": request.catalog_card_id,
         },
+        actor="api",
     )
 
     await session.commit()
@@ -241,14 +238,16 @@ async def create_item(
 
     return LibraryItemResponse(
         id=item.id,
-        catalog_card_id=item.catalog_card_id,
-        card_name=item.card_name,
+        catalog_item_id=item.catalog_item_id,
         quantity=item.quantity,
-        condition=item.condition,
+        condition=item.condition or "",
+        condition_enum=item.condition_enum if item.condition_enum else "near_mint",
         language=item.language,
         is_foil=item.is_foil,
-        created_at=item.created_at.isoformat(),
-        updated_at=item.updated_at.isoformat(),
+        tags=item.tags or [],
+        notes=item.notes,
+        created_at=item.created_at.isoformat() if item.created_at else "",
+        updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
 
 
@@ -282,14 +281,16 @@ async def get_item(
 
     return LibraryItemResponse(
         id=item.id,
-        catalog_card_id=item.catalog_card_id,
-        card_name=item.card_name,
+        catalog_item_id=item.catalog_item_id,
         quantity=item.quantity,
-        condition=item.condition,
+        condition=item.condition or "",
+        condition_enum=item.condition_enum if item.condition_enum else "near_mint",
         language=item.language,
         is_foil=item.is_foil,
-        created_at=item.created_at.isoformat(),
-        updated_at=item.updated_at.isoformat(),
+        tags=item.tags or [],
+        notes=item.notes,
+        created_at=item.created_at.isoformat() if item.created_at else "",
+        updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
 
 
@@ -322,38 +323,35 @@ async def update_item(
             detail="Item does not belong to this library",
         )
 
-    # Store old values for audit
-    old_values: dict[str, Any] = {}
-    new_values: dict[str, Any] = {}
+    # Track changes for audit
+    delta: dict[str, Any] = {}
 
     if request.quantity is not None and request.quantity != item.quantity:
-        old_values["quantity"] = item.quantity
-        new_values["quantity"] = request.quantity
+        delta["quantity"] = {"old": item.quantity, "new": request.quantity}
 
     if request.condition is not None and request.condition.value != item.condition:
-        old_values["condition"] = item.condition
-        new_values["condition"] = request.condition.value
+        delta["condition"] = {"old": item.condition, "new": request.condition.value}
 
     if request.language is not None and request.language != item.language:
-        old_values["language"] = item.language
-        new_values["language"] = request.language
+        delta["language"] = {"old": item.language, "new": request.language}
 
     if request.is_foil is not None and request.is_foil != item.is_foil:
-        old_values["is_foil"] = item.is_foil
-        new_values["is_foil"] = request.is_foil
+        delta["is_foil"] = {"old": item.is_foil, "new": request.is_foil}
 
-    if not new_values:
-        # No changes
+    if not delta:
+        # No changes - return current item
         return LibraryItemResponse(
             id=item.id,
-            catalog_card_id=item.catalog_card_id,
-            card_name=item.card_name,
+            catalog_item_id=item.catalog_item_id,
             quantity=item.quantity,
-            condition=item.condition,
+            condition=item.condition or "",
+            condition_enum=item.condition_enum.value if item.condition_enum else "near_mint",
             language=item.language,
             is_foil=item.is_foil,
-            created_at=item.created_at.isoformat(),
-            updated_at=item.updated_at.isoformat(),
+            tags=item.tags or [],
+            notes=item.notes,
+            created_at=item.created_at.isoformat() if item.created_at else "",
+            updated_at=item.updated_at.isoformat() if item.updated_at else "",
         )
 
     # Update item
@@ -370,30 +368,26 @@ async def update_item(
         library_item_id=item.id,
         library_id=library.id,
         action="updated",
-        catalog_card_id=item.catalog_card_id,
-        card_name=item.card_name,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        source="api",
-        old_values=old_values,
-        new_values=new_values,
-        changes=new_values,
+        delta=delta,
+        actor="api",
     )
 
     await session.commit()
 
-    logger.info(f"Updated item {item.id} via API: {new_values}")
+    logger.info(f"Updated item {item.id} via API: {delta}")
 
     return LibraryItemResponse(
         id=updated.id,
-        catalog_card_id=updated.catalog_card_id,
-        card_name=updated.card_name,
+        catalog_item_id=updated.catalog_item_id,
         quantity=updated.quantity,
-        condition=updated.condition,
+        condition=updated.condition or "",
+        condition_enum=updated.condition_enum if updated.condition_enum else "near_mint",
         language=updated.language,
         is_foil=updated.is_foil,
-        created_at=updated.created_at.isoformat(),
-        updated_at=updated.updated_at.isoformat(),
+        tags=updated.tags or [],
+        notes=updated.notes,
+        created_at=updated.created_at.isoformat() if updated.created_at else "",
+        updated_at=updated.updated_at.isoformat() if updated.updated_at else "",
     )
 
 
@@ -427,8 +421,7 @@ async def delete_item(
 
     # Store for audit before deletion
     item_data = {
-        "catalog_card_id": item.catalog_card_id,
-        "card_name": item.card_name,
+        "catalog_item_id": str(item.catalog_item_id),
         "quantity": item.quantity,
         "condition": item.condition,
     }
@@ -446,12 +439,8 @@ async def delete_item(
         library_item_id=item_id,
         library_id=library.id,
         action="removed",
-        catalog_card_id=item_data["catalog_card_id"],
-        card_name=item_data["card_name"],
-        tenant_id=tenant_id,
-        user_id=user_id,
-        source="api",
-        old_values=item_data,
+        delta=item_data,
+        actor="api",
     )
 
     await session.commit()
@@ -691,14 +680,16 @@ async def get_location_items(
         items=[
             LibraryItemResponse(
                 id=item.id,
-                catalog_card_id=item.catalog_card_id,
-                card_name=item.card_name,
+                catalog_item_id=item.catalog_item_id,
                 quantity=item.quantity,
-                condition=item.condition,
+                condition=item.condition or "",
+                condition_enum=item.condition_enum if item.condition_enum else "near_mint",
                 language=item.language,
                 is_foil=item.is_foil,
-                created_at=item.created_at.isoformat(),
-                updated_at=item.updated_at.isoformat(),
+                tags=item.tags or [],
+                notes=item.notes,
+                created_at=item.created_at.isoformat() if item.created_at else "",
+                updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
             for item in items
         ],
@@ -748,13 +739,13 @@ async def update_item_location(
         library_item_id=item.id,
         library_id=library.id,
         action="updated",
-        catalog_card_id=item.catalog_card_id,
-        card_name=item.card_name,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        source="api",
-        old_values={"location_id": str(old_location_id) if old_location_id else None},
-        new_values={"location_id": str(data.location_id) if data.location_id else None},
+        delta={
+            "location_id": {
+                "old": str(old_location_id) if old_location_id else None,
+                "new": str(data.location_id) if data.location_id else None,
+            },
+        },
+        actor="api",
     )
 
     await session.commit()
@@ -762,7 +753,7 @@ async def update_item_location(
 
     return ItemLocationResponse(
         id=item.id,
-        card_name=item.card_name,
+        catalog_item_id=item.catalog_item_id,
         location_id=item.location_id,
         location_name=location_name,
     )

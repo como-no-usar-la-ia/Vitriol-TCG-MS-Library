@@ -1,6 +1,7 @@
 """Pytest configuration and fixtures for Library Service tests."""
 
 import asyncio
+import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from typing import Any
@@ -72,6 +73,34 @@ async def test_engine(test_settings: Settings):
 
     # Create tables
     async with engine.begin() as conn:
+        # Enable uuid-ossp extension for uuid_generate_v4()
+        from sqlalchemy import text
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\""))
+
+        # Create ENUMs first
+        await conn.execute(text("""
+            CREATE TYPE card_condition AS ENUM (
+                'mint', 'near_mint', 'lightly_played',
+                'moderately_played', 'heavily_played', 'damaged'
+            )
+        """))
+        await conn.execute(text("""
+            CREATE TYPE audit_action AS ENUM ('added', 'updated', 'removed')
+        """))
+
+        # Create tenant table (needed by user_library)
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS tenant (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                code VARCHAR(50) NOT NULL UNIQUE,
+                name VARCHAR(200) NOT NULL,
+                is_active BOOLEAN DEFAULT true,
+                settings JSONB DEFAULT '{}',
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+            )
+        """))
+
         await conn.run_sync(Base.metadata.create_all)
 
         # Create minimal catalog tables for advanced filter tests
@@ -132,6 +161,13 @@ async def test_engine(test_settings: Settings):
 
         await conn.run_sync(Base.metadata.drop_all)
 
+        # Drop tenant table
+        await conn.execute(text("DROP TABLE IF EXISTS tenant CASCADE"))
+
+        # Drop ENUMs last (after tables are dropped)
+        await conn.execute(text("DROP TYPE IF EXISTS audit_action CASCADE"))
+        await conn.execute(text("DROP TYPE IF EXISTS card_condition CASCADE"))
+
     await engine.dispose()
 
 
@@ -170,6 +206,7 @@ async def db_session(
         await session.execute(LibraryItem.__table__.delete())
         await session.execute(LibraryLocation.__table__.delete())
         await session.execute(UserLibrary.__table__.delete())
+        await session.execute(text("DELETE FROM tenant"))  # Clean tenant table
         await session.execute(OutboxEvent.__table__.delete())
         await session.execute(ProcessedEvent.__table__.delete())
         await session.commit()
@@ -178,14 +215,48 @@ async def db_session(
 @pytest_asyncio.fixture()
 async def sample_library(db_session: AsyncSession) -> UserLibrary:
     """Create sample library for tests."""
+    import uuid
+    from sqlalchemy import text
+
+    # Create a tenant first (required by FK)
+    tenant_id = uuid.uuid4()
+    await db_session.execute(text("""
+        INSERT INTO tenant (id, code, name)
+        VALUES (:tid, :code, :name)
+    """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
+
     library = UserLibrary(
-        tenant_id="test-tenant",
+        tenant_id=tenant_id,  # UUID type now
         user_id="test-user",
         name="Test Collection",
     )
     db_session.add(library)
     await db_session.flush()
     return library
+
+
+@pytest_asyncio.fixture()
+async def sample_tenant(db_session: AsyncSession) -> uuid.UUID:
+    """Create a sample tenant for tests.
+
+    Returns the tenant UUID.
+    """
+    from sqlalchemy import text
+    """Create a sample tenant for tests.
+
+    Returns the tenant UUID.
+    """
+    import uuid
+    from sqlalchemy import text
+
+    tenant_id = uuid.uuid4()
+    await db_session.execute(text("""
+        INSERT INTO tenant (id, code, name)
+        VALUES (:tid, :code, :name)
+        ON CONFLICT (id) DO NOTHING
+    """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
+
+    return tenant_id
 
 
 @pytest_asyncio.fixture()
@@ -226,13 +297,15 @@ def sample_catalog_resolved_event() -> dict[str, Any]:
     """Sample catalog resolved event data."""
     import uuid
 
+    test_tenant_id = str(uuid.UUID("00000000-0000-0000-0000-000000000001"))  # Fixed UUID for tests (matches ensure_test_tenant)
+
     return {
         "event_id": str(uuid.uuid4()),
         "event_type": "evt.catalog.resolved.v1",
         "schema_version": 1,
         "occurred_at": datetime.now(UTC).isoformat(),
         "producer": "catalog-service",
-        "tenant_id": "test-tenant",
+        "tenant_id": test_tenant_id,
         "user_id": "test-user",
         "correlation_id": str(uuid.uuid4()),
         "idempotency_key": str(uuid.uuid4()),
@@ -303,3 +376,33 @@ def cleanup_singletons():
             registry.reset_metrics()
     except Exception:
         pass
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def ensure_test_tenant(db_session: AsyncSession) -> uuid.UUID:
+    """Ensure a test tenant exists in the database.
+
+    This fixture runs before every test to ensure there's at least one tenant
+    available for tests that need a tenant_id.
+
+    Returns:
+        The test tenant UUID
+    """
+    from sqlalchemy import text
+
+    tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # Fixed UUID for tests
+
+    # Check if tenant exists, create if not
+    result = await db_session.execute(
+        text("SELECT id FROM tenant WHERE id = :tid"),
+        {"tid": str(tenant_id)}
+    )
+    if result.first() is None:
+        await db_session.execute(text("""
+            INSERT INTO tenant (id, code, name)
+            VALUES (:tid, :code, :name)
+            ON CONFLICT (id) DO NOTHING
+        """), {"tid": str(tenant_id), "code": "test-tenant", "name": "Test Tenant"})
+        await db_session.commit()
+
+    return tenant_id

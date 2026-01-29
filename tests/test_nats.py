@@ -16,6 +16,8 @@ from library_service.nats.publisher import OutboxRelay
 @pytest.mark.asyncio
 async def test_nats_service_manager() -> None:
     """Test NatsServiceManager lifecycle."""
+    from library_service.nats.client import NatsService
+
     with patch("library_service.nats.client.nats.connect") as mock_connect:
         mock_nc = Mock()
         mock_nc.is_connected = True
@@ -25,7 +27,7 @@ async def test_nats_service_manager() -> None:
         mock_nc.jetstream.return_value = mock_js
         mock_connect.return_value = mock_nc
 
-        manager = NatsServiceManager()
+        manager = NatsServiceManager(service_factory=NatsService)
 
         # Get service
         service = await manager.get_service()
@@ -84,8 +86,10 @@ async def test_outbox_relay_publishes_events(db_session) -> None:
     import uuid
 
     # Create event in outbox
+    event_id = uuid.uuid4()
+    item_id = str(uuid.uuid4())
     event = EventEnvelope(
-        event_id=uuid.uuid4(),
+        event_id=event_id,
         event_type="evt.library.item_added.v1",
         schema_version=1,
         occurred_at=datetime.now(UTC),
@@ -95,7 +99,7 @@ async def test_outbox_relay_publishes_events(db_session) -> None:
         correlation_id=str(uuid.uuid4()),
         idempotency_key=str(uuid.uuid4()),
         payload={
-            "item_id": str(uuid.uuid4()),
+            "item_id": item_id,
             "card_name": "Test Card",
         },
     )
@@ -104,7 +108,7 @@ async def test_outbox_relay_publishes_events(db_session) -> None:
     await outbox_repo.insert(event)
     await db_session.commit()
 
-    # Create mock JS
+    # Create mock JS with proper spec and return value tracking
     mock_js = Mock(spec=JetStreamContext)
     mock_js.publish = AsyncMock()
 
@@ -118,7 +122,40 @@ async def test_outbox_relay_publishes_events(db_session) -> None:
     # Run one iteration
     published = await relay._publish_pending()
 
-    assert published >= 0  # Should have published something or nothing
+    # Verify exactly one event was published
+    assert published == 1, f"Expected 1 event published, got {published}"
+
+    # Verify js.publish was called once with correct parameters
+    mock_js.publish.assert_called_once()
+    call_args = mock_js.publish.call_args
+
+    # Check subject
+    assert call_args.kwargs["subject"] == "evt.library.item_added.v1"
+
+    # The published payload is the stored envelope (contains event_id, event_type, payload, etc.)
+    import json
+    published_payload = json.loads(call_args.kwargs["payload"])
+    # Verify it's the envelope structure with nested payload
+    assert "event_id" in published_payload
+    assert "event_type" in published_payload
+    assert "payload" in published_payload
+    # The actual event data is in the nested payload
+    assert published_payload["payload"]["item_id"] == item_id
+    assert published_payload["payload"]["card_name"] == "Test Card"
+
+    # Check headers - event_id comes from the event_id column, not payload
+    headers = call_args.kwargs["headers"]
+    assert headers["event_id"] == str(event_id)
+    assert headers["event_type"] == "evt.library.item_added.v1"
+
+    # Verify event was marked as published in database
+    from sqlalchemy import select
+    result = await db_session.execute(
+        select(OutboxEvent).where(OutboxEvent.event_id == str(event_id))
+    )
+    outbox_event = result.scalar_one()
+    assert outbox_event.published is True
+    assert outbox_event.published_at is not None
 
 
 @pytest.mark.asyncio
@@ -127,6 +164,7 @@ async def test_handler_processes_message(
     sample_catalog_resolved_event: dict,
 ) -> None:
     """Test that handler processes message correctly."""
+    import uuid
     handler = CatalogResolvedHandler(db_session)
 
     await handler.handle(json.dumps(sample_catalog_resolved_event).encode())
@@ -136,15 +174,22 @@ async def test_handler_processes_message(
     from library_service.db.repository import LibraryRepository
 
     repo = LibraryRepository(db_session)
+    tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])
     library = await repo.get_or_create_library(
-        tenant_id=sample_catalog_resolved_event["tenant_id"],
+        tenant_id=tenant_id,
         user_id=sample_catalog_resolved_event["user_id"],
     )
 
     items, total = await repo.get_items(library_id=library.id)
 
     assert total == 1
-    assert items[0].card_name == "Lightning Bolt"
+    assert items[0].quantity == 4
+    # Verify catalog_item_id was generated from catalog_card_id
+    expected_catalog_id = uuid.uuid5(
+        uuid.NAMESPACE_DNS,
+        sample_catalog_resolved_event["payload"]["card"]["catalog_card_id"]
+    )
+    assert items[0].catalog_item_id == expected_catalog_id
 
 
 @pytest.mark.asyncio
@@ -279,5 +324,5 @@ async def test_outbox_repository_increment_retry(db_session) -> None:
 
     # Refresh and check
     await db_session.refresh(outbox_event)
-    assert outbox_event.failed_attempts == 1
-    assert outbox_event.error_message == "Test error"
+    assert outbox_event.retry_count == 1
+    assert outbox_event.last_error == "Test error"
