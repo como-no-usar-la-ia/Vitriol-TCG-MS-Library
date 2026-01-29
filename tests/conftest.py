@@ -19,6 +19,23 @@ from library_service.db.repository import LibraryRepository
 from library_service.database import get_session_factory
 from library_service.main import lifespan
 
+
+# Helper function to check if catalog is available
+def catalog_available() -> bool:
+    """Check if catalog service models are available."""
+    try:
+        import catalog_service.db.models  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+# Custom skip marker for catalog-dependent tests
+catalog_required = pytest.mark.skipif(
+    not catalog_available(),
+    reason="catalog-service not installed or not available"
+)
+
 # Test database URL
 TEST_DATABASE_URL = "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test"
 
@@ -57,10 +74,62 @@ async def test_engine(test_settings: Settings):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
+        # Create minimal catalog tables for advanced filter tests
+        # Only if catalog service is available
+        if catalog_available():
+            from catalog_service.db.models import Game, CatalogItem
+            from sqlalchemy import text
+
+            # Create Game table
+            await conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS game (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    code VARCHAR(50) NOT NULL UNIQUE,
+                    name VARCHAR(255) NOT NULL,
+                    is_active BOOLEAN DEFAULT true,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                )
+            """))
+
+            # Create CatalogItem table (minimal version without FK constraints)
+            await conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS catalog_item (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    game_id UUID NOT NULL,
+                    canonical_name VARCHAR(300) NOT NULL,
+                    set_code VARCHAR(20) NOT NULL,
+                    collector_number VARCHAR(20) NOT NULL,
+                    rarity VARCHAR(20),
+                    type_line VARCHAR(300),
+                    oracle_text TEXT,
+                    mana_cost VARCHAR(100),
+                    cmc NUMERIC(10, 2),
+                    attributes JSONB DEFAULT '{}',
+                    image_uri TEXT,
+                    image_uri_small TEXT,
+                    released_at DATE,
+                    is_reprint BOOLEAN DEFAULT false,
+                    is_digital BOOLEAN DEFAULT false,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                )
+            """))
+
+            # Create indexes for filters
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_catalog_set_code ON catalog_item(set_code)"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_catalog_game_id ON catalog_item(game_id)"))
+
     yield engine
 
     # Drop tables
     async with engine.begin() as conn:
+        if catalog_available():
+            from sqlalchemy import text
+            # Drop catalog tables first
+            await conn.execute(text("DROP TABLE IF EXISTS catalog_item CASCADE"))
+            await conn.execute(text("DROP TABLE IF EXISTS game CASCADE"))
+
         await conn.run_sync(Base.metadata.drop_all)
 
     await engine.dispose()
@@ -79,7 +148,31 @@ async def db_session(
 
     async with async_session() as session:
         yield session
+        # Clean up all data after each test
         await session.rollback()
+        # Delete all data from tables in correct order (respecting FKs)
+        from library_service.db.models import (
+            LibraryItemAudit,
+            LibraryItem,
+            LibraryLocation,
+            UserLibrary,
+            OutboxEvent,
+            ProcessedEvent,
+        )
+        from sqlalchemy import text
+
+        # Clean up catalog tables if they exist
+        if catalog_available():
+            await session.execute(text("DELETE FROM catalog_item"))
+            await session.execute(text("DELETE FROM game"))
+
+        await session.execute(LibraryItemAudit.__table__.delete())
+        await session.execute(LibraryItem.__table__.delete())
+        await session.execute(LibraryLocation.__table__.delete())
+        await session.execute(UserLibrary.__table__.delete())
+        await session.execute(OutboxEvent.__table__.delete())
+        await session.execute(ProcessedEvent.__table__.delete())
+        await session.commit()
 
 
 @pytest_asyncio.fixture()
@@ -96,14 +189,26 @@ async def sample_library(db_session: AsyncSession) -> UserLibrary:
 
 
 @pytest_asyncio.fixture()
-async def http_client() -> AsyncGenerator[AsyncClient, None]:
-    """Create HTTP test client."""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport,
-        base_url="http://test",
-    ) as client:
-        yield client
+async def http_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """Create HTTP test client with DB session override."""
+    from library_service.api.dependencies import get_db_session
+
+    # Override the DB session dependency for tests
+    async def override_get_db_session():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+        ) as client:
+            yield client
+    finally:
+        # Clean up override
+        app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -175,3 +280,26 @@ def patch_settings(mock_settings: Mock):
     """Patch settings for all tests."""
     with patch("library_service.config.get_settings", return_value=mock_settings):
         yield
+
+
+# Clean up rate limiter and metrics state between tests
+@pytest.fixture(autouse=True)
+def cleanup_singletons():
+    """Clean up singleton state between tests."""
+    yield
+    # Cleanup after each test
+    try:
+        from library_service.api.rate_limit import RateLimiter
+        limiter = RateLimiter.get_instance()
+        if limiter:
+            limiter._states.clear()
+    except Exception:
+        pass
+
+    try:
+        from library_service.api.metrics import MetricsRegistry
+        registry = MetricsRegistry.get_instance()
+        if registry:
+            registry.reset_metrics()
+    except Exception:
+        pass

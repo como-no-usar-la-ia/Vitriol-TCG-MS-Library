@@ -95,6 +95,8 @@ async def test_handle_accumulates_quantity(
     sample_catalog_resolved_event: dict,
 ) -> None:
     """Test that multiple events for the same card accumulate quantity."""
+    import uuid
+
     handler = CatalogResolvedHandler(db_session)
 
     # First event
@@ -103,7 +105,8 @@ async def test_handle_accumulates_quantity(
 
     # Second event for same card
     event2 = sample_catalog_resolved_event.copy()
-    event2["event_id"] = event2["event_id"] + "-2"
+    event2["event_id"] = str(uuid.uuid4())  # Generate new valid UUID
+    event2["payload"]["batch_id"] = str(uuid.uuid4())  # Different batch
     await handler.handle(json.dumps(event2).encode())
     await db_session.commit()
 
