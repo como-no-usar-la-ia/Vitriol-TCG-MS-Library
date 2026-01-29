@@ -5,9 +5,18 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from library_service.api.dependencies import DbSession, TenantId, UserId
+from library_service.api.schemas import (
+    ItemLocationResponse,
+    ItemLocationUpdate,
+    LocationCreate,
+    LocationListResponse,
+    LocationResponse,
+    LocationStatsResponse,
+    LocationUpdate,
+)
 from library_service.db.repository import LibraryRepository
 from mtcg_events.types import CardCondition
 
@@ -30,8 +39,7 @@ class LibraryItemResponse(BaseModel):
     created_at: str
     updated_at: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class CardInfo(BaseModel):
@@ -96,12 +104,31 @@ async def list_library(
     search: str | None = Query(None, description="Search term for card name"),
     condition: CardCondition | None = Query(None, description="Filter by condition"),
     is_foil: bool | None = Query(None, description="Filter by foil status"),
+    set_code: str | None = Query(None, description="Filter by set code (e.g., dmu, neo)"),
+    colors: str | None = Query(None, description="Filter by colors, comma-separated (e.g., U,B for UB cards)"),
+    min_price: float | None = Query(None, ge=0, description="Filter by minimum USD price"),
+    max_price: float | None = Query(None, ge=0, description="Filter by maximum USD price"),
 ) -> LibraryListResponse:
     """List items in the user's library.
 
     Supports pagination and filtering by various criteria.
+
+    Advanced filters (set_code, colors, price) require catalog data.
     """
     repo = LibraryRepository(session)
+
+    # Parse colors from comma-separated string
+    colors_list = None
+    if colors:
+        colors_list = [c.strip().upper() for c in colors.split(",") if c.strip()]
+        # Validate colors
+        valid_colors = {"W", "U", "B", "R", "G", "C"}
+        for color in colors_list:
+            if color not in valid_colors:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid color '{color}'. Valid colors: W, U, B, R, G, C",
+                )
 
     # Get or create library
     library = await repo.get_or_create_library(tenant_id, user_id)
@@ -114,6 +141,10 @@ async def list_library(
         search=search,
         condition=condition.value if condition else None,
         is_foil=is_foil,
+        set_code=set_code,
+        colors=colors_list,
+        min_price=min_price,
+        max_price=max_price,
     )
 
     return LibraryListResponse(
@@ -426,3 +457,341 @@ async def delete_item(
     await session.commit()
 
     logger.info(f"Deleted item {item_id} via API")
+
+
+# Location Routes
+
+
+@router.get("/locations", response_model=LocationListResponse)
+async def list_locations(
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> LocationListResponse:
+    """List all locations for user's library."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    locations = await repo.get_locations(library_id=library.id)
+
+    # Get item counts for each location
+    counts = await repo.get_items_count_by_location(library_id=library.id)
+
+    locations_with_stats = []
+    for loc in locations:
+        locations_with_stats.append(
+            {
+                "id": loc.id,
+                "library_id": loc.library_id,
+                "name": loc.name,
+                "description": loc.description,
+                "location_type": loc.location_type,
+                "item_count": counts.get(loc.id, 0),
+                "created_at": loc.created_at.isoformat(),
+                "updated_at": loc.updated_at.isoformat(),
+            }
+        )
+
+    return LocationListResponse(locations=locations_with_stats, total=len(locations))
+
+
+@router.post("/locations", response_model=LocationResponse, status_code=status.HTTP_201_CREATED)
+async def create_location(
+    data: LocationCreate,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> LocationResponse:
+    """Create a new location."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    location = await repo.create_location(
+        library_id=library.id,
+        name=data.name,
+        description=data.description,
+        location_type=data.location_type.value if data.location_type else None,
+    )
+
+    await session.commit()
+    await session.refresh(location)
+
+    return LocationResponse(
+        id=location.id,
+        library_id=location.library_id,
+        name=location.name,
+        description=location.description,
+        location_type=location.location_type,
+        created_at=location.created_at.isoformat(),
+        updated_at=location.updated_at.isoformat(),
+    )
+
+
+@router.get("/locations/{location_id}", response_model=LocationResponse)
+async def get_location(
+    location_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> LocationResponse:
+    """Get a specific location."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    location = await repo.get_location(location_id)
+
+    if not location or location.library_id != library.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Location not found",
+        )
+
+    return LocationResponse(
+        id=location.id,
+        library_id=location.library_id,
+        name=location.name,
+        description=location.description,
+        location_type=location.location_type,
+        created_at=location.created_at.isoformat(),
+        updated_at=location.updated_at.isoformat(),
+    )
+
+
+@router.put("/locations/{location_id}", response_model=LocationResponse)
+async def update_location(
+    location_id: uuid.UUID,
+    data: LocationUpdate,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> LocationResponse:
+    """Update a location."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Verify ownership
+    existing = await repo.get_location(location_id)
+    if not existing or existing.library_id != library.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Location not found",
+        )
+
+    location = await repo.update_location(
+        location_id=location_id,
+        name=data.name,
+        description=data.description,
+        location_type=data.location_type.value if data.location_type else None,
+    )
+
+    await session.commit()
+    await session.refresh(location)
+
+    return LocationResponse(
+        id=location.id,
+        library_id=location.library_id,
+        name=location.name,
+        description=location.description,
+        location_type=location.location_type,
+        created_at=location.created_at.isoformat(),
+        updated_at=location.updated_at.isoformat(),
+    )
+
+
+@router.delete("/locations/{location_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_location(
+    location_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> None:
+    """Delete a location."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Verify ownership
+    location = await repo.get_location(location_id)
+    if not location or location.library_id != library.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Location not found",
+        )
+
+    try:
+        await repo.delete_location(location_id)
+        await session.commit()
+        logger.info(f"Deleted location {location_id}")
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
+
+
+@router.get("/locations/{location_id}/items", response_model=LibraryListResponse)
+async def get_location_items(
+    location_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+    page: int = Query(1, ge=1, description="Page number"),
+    limit: int = Query(50, ge=1, le=100, description="Items per page"),
+    search: str | None = Query(None, description="Search term for card name"),
+    condition: CardCondition | None = Query(None, description="Filter by condition"),
+    is_foil: bool | None = Query(None, description="Filter by foil status"),
+    set_code: str | None = Query(None, description="Filter by set code (e.g., dmu, neo)"),
+    colors: str | None = Query(None, description="Filter by colors, comma-separated (e.g., U,B for UB cards)"),
+    min_price: float | None = Query(None, ge=0, description="Filter by minimum USD price"),
+    max_price: float | None = Query(None, ge=0, description="Filter by maximum USD price"),
+) -> LibraryListResponse:
+    """Get all items in a specific location.
+
+    Advanced filters (set_code, colors, price) require catalog data.
+    """
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Parse colors from comma-separated string
+    colors_list = None
+    if colors:
+        colors_list = [c.strip().upper() for c in colors.split(",") if c.strip()]
+        # Validate colors
+        valid_colors = {"W", "U", "B", "R", "G", "C"}
+        for color in colors_list:
+            if color not in valid_colors:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid color '{color}'. Valid colors: W, U, B, R, G, C",
+                )
+
+    # Verify location exists and belongs to library
+    location = await repo.get_location(location_id)
+    if not location or location.library_id != library.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Location not found",
+        )
+
+    # Get items filtered by location
+    items, total = await repo.get_items_by_location(
+        library_id=library.id,
+        location_id=location_id,
+        page=page,
+        limit=limit,
+        search=search,
+        condition=condition.value if condition else None,
+        is_foil=is_foil,
+        set_code=set_code,
+        colors=colors_list,
+        min_price=min_price,
+        max_price=max_price,
+    )
+
+    return LibraryListResponse(
+        items=[
+            LibraryItemResponse(
+                id=item.id,
+                catalog_card_id=item.catalog_card_id,
+                card_name=item.card_name,
+                quantity=item.quantity,
+                condition=item.condition,
+                language=item.language,
+                is_foil=item.is_foil,
+                created_at=item.created_at.isoformat(),
+                updated_at=item.updated_at.isoformat(),
+            )
+            for item in items
+        ],
+        total=total,
+        page=page,
+        limit=limit,
+    )
+
+
+@router.put("/items/{item_id}/location", response_model=ItemLocationResponse)
+async def update_item_location(
+    item_id: uuid.UUID,
+    data: ItemLocationUpdate,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> ItemLocationResponse:
+    """Move an item to a different location."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Get item
+    item = await repo.get_item_by_id(item_id)
+    if not item or item.library_id != library.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Item not found",
+        )
+
+    # If location specified, verify it exists and belongs to library
+    location_name = None
+    if data.location_id:
+        location = await repo.get_location(data.location_id)
+        if not location or location.library_id != library.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid location",
+            )
+        location_name = location.name
+
+    # Update location
+    old_location_id = item.location_id
+    item.location_id = data.location_id
+
+    # Create audit entry
+    await repo.create_audit_entry(
+        library_item_id=item.id,
+        library_id=library.id,
+        action="updated",
+        catalog_card_id=item.catalog_card_id,
+        card_name=item.card_name,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        source="api",
+        old_values={"location_id": str(old_location_id) if old_location_id else None},
+        new_values={"location_id": str(data.location_id) if data.location_id else None},
+    )
+
+    await session.commit()
+    await session.refresh(item)
+
+    return ItemLocationResponse(
+        id=item.id,
+        card_name=item.card_name,
+        location_id=item.location_id,
+        location_name=location_name,
+    )
+
+
+@router.get("/locations/{location_id}/stats", response_model=LocationStatsResponse)
+async def get_location_stats(
+    location_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> LocationStatsResponse:
+    """Get statistics for a specific location."""
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Verify location exists and belongs to library
+    location = await repo.get_location(location_id)
+    if not location or location.library_id != library.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Location not found",
+        )
+
+    stats = await repo.get_location_stats(location_id)
+    if stats is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Location not found",
+        )
+
+    return LocationStatsResponse(**stats)

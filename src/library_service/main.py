@@ -5,12 +5,15 @@ import logging
 import signal
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import click
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from library_service.api.metrics import MetricsMiddleware, get_metrics_registry
+from library_service.api.rate_limit import RateLimitMiddleware
 from library_service.api.routes import router
 from library_service.config import get_settings
 from library_service.database import close_db, get_session_factory, wait_for_db
@@ -51,7 +54,12 @@ async def lifespan(app: FastAPI):
     logger.info("Starting Library Service...")
     await wait_for_db()
     logger.info("Database ready")
+
+    # Initialize metrics
+    get_metrics_registry()
+
     yield
+
     # Shutdown
     logger.info("Shutting down Library Service...")
     await close_db()
@@ -64,6 +72,15 @@ app = FastAPI(
     description="User inventory management for Multi-TCG",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+# Metrics middleware (must be first to track all requests)
+app.add_middleware(MetricsMiddleware)
+
+# Rate limiting middleware
+app.add_middleware(
+    RateLimitMiddleware,
+    default_limit=settings.rate_limit_per_tenant if hasattr(settings, "rate_limit_per_tenant") else 60,
 )
 
 # CORS middleware
@@ -81,8 +98,20 @@ app.include_router(router)
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint."""
-    return {"status": "healthy", "service": "library-service"}
+    """Health check endpoint with detailed status."""
+    return {
+        "status": "healthy",
+        "service": "library-service",
+        "version": "0.1.0",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/metrics")
+async def metrics():
+    """Metrics endpoint for observability."""
+    registry = get_metrics_registry()
+    return registry.get_all_metrics()
 
 
 # CLI

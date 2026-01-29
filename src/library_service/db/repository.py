@@ -2,10 +2,10 @@
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, desc, or_, select, text, update
+from sqlalchemy import and_, delete, desc, Float, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,6 +16,15 @@ from library_service.db.models import (
     UserLibrary,
 )
 from mtcg_events.types import CardCondition
+
+
+# Import CatalogItem for joins - shared database
+try:
+    from catalog_service.db.models import CatalogItem
+except ImportError:
+    # Fallback for when catalog service is not installed
+    CatalogItem = None
+    logger.warning("CatalogItem model not available - catalog filters disabled")
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +144,10 @@ class LibraryRepository:
         search: str | None = None,
         condition: str | None = None,
         is_foil: bool | None = None,
+        set_code: str | None = None,
+        colors: list[str] | None = None,
+        min_price: float | None = None,
+        max_price: float | None = None,
     ) -> tuple[list[LibraryItem], int]:
         """Get items from library with pagination and filtering.
 
@@ -145,12 +158,30 @@ class LibraryRepository:
             search: Search term for card name
             condition: Filter by condition
             is_foil: Filter by foil status
+            set_code: Filter by set code (e.g., "dmu", "neo")
+            colors: Filter by color identity (e.g., ["U", "B"] for UB cards)
+            min_price: Filter by minimum USD price
+            max_price: Filter by maximum USD price
 
         Returns:
             Tuple of (items list, total count)
         """
-        # Build base query
-        query = select(LibraryItem).where(LibraryItem.library_id == library_id)
+        # Build base query with optional catalog join for advanced filters
+        needs_catalog_join = (
+            set_code is not None
+            or colors is not None
+            or min_price is not None
+            or max_price is not None
+        )
+
+        if needs_catalog_join and CatalogItem is not None:
+            query = (
+                select(LibraryItem)
+                .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
+                .where(LibraryItem.library_id == library_id)
+            )
+        else:
+            query = select(LibraryItem).where(LibraryItem.library_id == library_id)
 
         # Apply filters
         conditions: list[Any] = []
@@ -160,6 +191,28 @@ class LibraryRepository:
             conditions.append(LibraryItem.condition == condition)
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
+
+        # Catalog-based filters (require join)
+        if set_code and CatalogItem is not None:
+            conditions.append(func.lower(CatalogItem.set_code) == set_code.lower())
+
+        if colors and CatalogItem is not None:
+            # Filter by color identity - item must contain ALL specified colors
+            # color_identity is stored in attributes->color_identity as JSONB array
+            for color in colors:
+                conditions.append(CatalogItem.attributes["color_identity"].contains([color]))
+
+        if min_price is not None and CatalogItem is not None:
+            conditions.append(
+                (CatalogItem.attributes["prices"]["usd"].astext.cast(Float))
+                >= min_price
+            )
+
+        if max_price is not None and CatalogItem is not None:
+            conditions.append(
+                (CatalogItem.attributes["prices"]["usd"].astext.cast(Float))
+                <= max_price
+            )
 
         if conditions:
             query = query.where(and_(*conditions))
@@ -280,7 +333,7 @@ class LibraryRepository:
         if existing:
             # Update existing item
             existing.quantity += quantity
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = datetime.now(timezone.utc)
             await self._session.flush()
             logger.debug(
                 f"Updated item {existing.id}: {existing.card_name} "
@@ -330,7 +383,7 @@ class LibraryRepository:
             if hasattr(item, key) and value is not None:
                 setattr(item, key, value)
 
-        item.updated_at = datetime.utcnow()
+        item.updated_at = datetime.now(timezone.utc)
         await self._session.flush()
         return item
 
@@ -467,3 +520,255 @@ class LibraryRepository:
             "total_cards": total_cards,
             "foil_items": foil_items,
         }
+
+    # Location methods
+
+    async def get_location(self, location_id: uuid.UUID) -> LibraryLocation | None:
+        """Get a location by ID.
+
+        Args:
+            location_id: Location UUID
+
+        Returns:
+            LibraryLocation instance or None
+        """
+        result = await self._session.execute(
+            select(LibraryLocation).where(LibraryLocation.id == location_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def update_location(
+        self,
+        location_id: uuid.UUID,
+        name: str | None = None,
+        description: str | None = None,
+        location_type: str | None = None,
+    ) -> LibraryLocation | None:
+        """Update a location.
+
+        Args:
+            location_id: Location UUID
+            name: New name (optional)
+            description: New description (optional)
+            location_type: New location type (optional)
+
+        Returns:
+            Updated LibraryLocation or None if not found
+        """
+        location = await self.get_location(location_id)
+        if location is None:
+            return None
+
+        if name is not None:
+            location.name = name
+        if description is not None:
+            location.description = description
+        if location_type is not None:
+            location.location_type = location_type
+
+        await self._session.flush()
+        return location
+
+    async def delete_location(self, location_id: uuid.UUID) -> bool:
+        """Delete a location if it has no items.
+
+        Args:
+            location_id: Location UUID
+
+        Returns:
+            True if deleted, False if not found
+
+        Raises:
+            ValueError: If location has items
+        """
+        # First check if location has items
+        items_result = await self._session.execute(
+            select(func.count(LibraryItem.id)).where(
+                LibraryItem.location_id == location_id
+            )
+        )
+        item_count = items_result.scalar() or 0
+
+        if item_count > 0:
+            raise ValueError(f"Cannot delete location with {item_count} items")
+
+        # Delete location
+        result = await self._session.execute(
+            delete(LibraryLocation).where(LibraryLocation.id == location_id)
+        )
+        await self._session.flush()
+        return result.rowcount > 0
+
+    async def get_items_count_by_location(
+        self, library_id: uuid.UUID
+    ) -> dict[uuid.UUID | None, int]:
+        """Get item count grouped by location.
+
+        Args:
+            library_id: Library UUID
+
+        Returns:
+            Dictionary mapping location_id to item count (includes None for unlocated)
+        """
+        result = await self._session.execute(
+            select(LibraryItem.location_id, func.count(LibraryItem.id))
+            .where(LibraryItem.library_id == library_id)
+            .group_by(LibraryItem.location_id)
+        )
+
+        return {row[0]: row[1] for row in result}
+
+    async def get_location_stats(
+        self, location_id: uuid.UUID
+    ) -> dict[str, int] | None:
+        """Get statistics for a specific location.
+
+        Args:
+            location_id: Location UUID
+
+        Returns:
+            Dictionary with stats or None if location not found
+        """
+        location = await self.get_location(location_id)
+        if location is None:
+            return None
+
+        # Total items
+        total_result = await self._session.execute(
+            select(func.count(LibraryItem.id)).where(
+                LibraryItem.location_id == location_id
+            )
+        )
+        total_items = total_result.scalar() or 0
+
+        # Total cards (sum of quantities)
+        cards_result = await self._session.execute(
+            select(func.coalesce(func.sum(LibraryItem.quantity), 0)).where(
+                LibraryItem.location_id == location_id
+            )
+        )
+        total_cards = cards_result.scalar() or 0
+
+        # Foil count
+        foil_result = await self._session.execute(
+            select(func.count(LibraryItem.id)).where(
+                and_(
+                    LibraryItem.location_id == location_id,
+                    LibraryItem.is_foil == True,
+                )
+            )
+        )
+        foil_items = foil_result.scalar() or 0
+
+        return {
+            "total_items": total_items,
+            "total_cards": total_cards,
+            "foil_items": foil_items,
+        }
+
+    async def get_items_by_location(
+        self,
+        library_id: uuid.UUID,
+        location_id: uuid.UUID,
+        page: int = 1,
+        limit: int = 50,
+        search: str | None = None,
+        condition: str | None = None,
+        is_foil: bool | None = None,
+        set_code: str | None = None,
+        colors: list[str] | None = None,
+        min_price: float | None = None,
+        max_price: float | None = None,
+    ) -> tuple[list[LibraryItem], int]:
+        """Get items from a specific location with pagination and filtering.
+
+        Args:
+            library_id: Library UUID
+            location_id: Location UUID
+            page: Page number (1-indexed)
+            limit: Items per page
+            search: Search term for card name
+            condition: Filter by condition
+            is_foil: Filter by foil status
+            set_code: Filter by set code (e.g., "dmu", "neo")
+            colors: Filter by color identity (e.g., ["U", "B"] for UB cards)
+            min_price: Filter by minimum USD price
+            max_price: Filter by maximum USD price
+
+        Returns:
+            Tuple of (items list, total count)
+        """
+        # Build base query with optional catalog join for advanced filters
+        needs_catalog_join = (
+            set_code is not None
+            or colors is not None
+            or min_price is not None
+            or max_price is not None
+        )
+
+        if needs_catalog_join and CatalogItem is not None:
+            query = (
+                select(LibraryItem)
+                .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
+                .where(
+                    and_(
+                        LibraryItem.library_id == library_id,
+                        LibraryItem.location_id == location_id,
+                    )
+                )
+            )
+        else:
+            query = select(LibraryItem).where(
+                and_(
+                    LibraryItem.library_id == library_id,
+                    LibraryItem.location_id == location_id,
+                )
+            )
+
+        # Apply filters
+        conditions: list[Any] = []
+        if search:
+            conditions.append(LibraryItem.card_name.ilike(f"%{search}%"))
+        if condition:
+            conditions.append(LibraryItem.condition == condition)
+        if is_foil is not None:
+            conditions.append(LibraryItem.is_foil == is_foil)
+
+        # Catalog-based filters (require join)
+        if set_code and CatalogItem is not None:
+            conditions.append(func.lower(CatalogItem.set_code) == set_code.lower())
+
+        if colors and CatalogItem is not None:
+            # Filter by color identity - item must contain ALL specified colors
+            for color in colors:
+                conditions.append(CatalogItem.attributes["color_identity"].contains([color]))
+
+        if min_price is not None and CatalogItem is not None:
+            conditions.append(
+                (CatalogItem.attributes["prices"]["usd"].astext.cast(Float))
+                >= min_price
+            )
+
+        if max_price is not None and CatalogItem is not None:
+            conditions.append(
+                (CatalogItem.attributes["prices"]["usd"].astext.cast(Float))
+                <= max_price
+            )
+
+        if conditions:
+            query = query.where(and_(*conditions))
+
+        # Get total count
+        count_result = await self._session.execute(
+            select(text("COUNT(*)")).select_from(query.subquery())
+        )
+        total = count_result.scalar() or 0
+
+        # Apply pagination and ordering
+        query = query.order_by(desc(LibraryItem.created_at))
+        query = query.offset((page - 1) * limit).limit(limit)
+
+        result = await self._session.execute(query)
+        items = list(result.scalars().all())
+
+        return items, total

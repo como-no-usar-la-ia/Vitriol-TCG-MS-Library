@@ -112,6 +112,16 @@ class Settings(BaseSettings):
         description="Default tenant ID",
     )
 
+    # Rate Limiting
+    rate_limit_per_tenant: int = Field(
+        default=60,
+        description="Requests per minute per tenant (0 = unlimited)",
+    )
+    rate_limit_burst_allowance: int = Field(
+        default=10,
+        description="Allow __REDACTADO_INTERNAL_API_SECRET__ bursts above the rate limit",
+    )
+
 
 @lru_cache
 def get_settings() -> Settings:

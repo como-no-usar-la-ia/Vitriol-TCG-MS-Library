@@ -2,10 +2,12 @@
 
 import asyncio
 import logging
+from datetime import datetime, timezone, timedelta
 
 from nats.js import JetStreamContext
 from nats.js.api import ConsumerConfig, AckPolicy, DeliverPolicy
 
+from library_service.api.metrics import ConsumerMetrics, get_metrics_registry
 from library_service.database import get_session_factory
 from library_service.nats.handlers import CatalogResolvedHandler, CONSUMER_NAME
 
@@ -34,6 +36,12 @@ class CatalogResolvedConsumer:
         self._subscription = None
         self._running = False
 
+        # Metrics tracking
+        self._messages_processed = 0
+        self._messages_failed = 0
+        self._last_processed_at = None
+        self._oldest_message_timestamp = None
+
     async def start(self) -> None:
         """Start the consumer.
 
@@ -60,6 +68,9 @@ class CatalogResolvedConsumer:
         self._running = True
         logger.info(f"Consumer started for {SUBJECT} (stream: {STREAM})")
 
+        # Start metrics update task
+        asyncio.create_task(self._update_metrics_periodically())
+
         # Message processing loop
         while self._running:
             try:
@@ -71,6 +82,11 @@ class CatalogResolvedConsumer:
                 for msg in messages:
                     if not self._running:
                         break
+                    # Track oldest message timestamp
+                    timestamp = self._get_message_timestamp(msg)
+                    if self._oldest_message_timestamp is None or timestamp < self._oldest_message_timestamp:
+                        self._oldest_message_timestamp = timestamp
+
                     await self._process_message(msg)
                 # Small pause to prevent tight CPU loop after processing
                 if not messages:
@@ -113,9 +129,86 @@ class CatalogResolvedConsumer:
                 await handler.handle(msg.data)
                 await session.commit()
                 await msg.ack()
+                self._messages_processed += 1
+                self._last_processed_at = datetime.now(timezone.utc)
                 logger.debug("Message processed and acknowledged")
             except Exception as e:
+                self._messages_failed += 1
                 logger.exception(f"Error processing message: {e}")
                 await session.rollback()
                 # Negative acknowledgment with delay for retry
                 await msg.nak(delay=5)
+
+    def _get_message_timestamp(self, msg) -> datetime:
+        """Extract timestamp from message metadata.
+
+        Args:
+            msg: NATS message
+
+        Returns:
+            Message timestamp or current time if not found
+        """
+        try:
+            metadata = msg.metadata
+            if metadata and "timestamp" in metadata:
+                # NATS timestamp is in nanoseconds since Unix epoch
+                return datetime.fromtimestamp(float(metadata["timestamp"]) / 1e9, tz=timezone.utc)
+            elif metadata and "published" in metadata:
+                return datetime.fromisoformat(metadata["published"].replace("Z", "+00:00"))
+        except Exception:
+            pass
+        return datetime.now(timezone.utc)
+
+    async def _update_metrics_periodically(self) -> None:
+        """Periodically update metrics registry with consumer stats."""
+        while self._running:
+            try:
+                await asyncio.sleep(5)  # Update every 5 seconds
+
+                if not self._running:
+                    break
+
+                # Calculate lag
+                lag_seconds = 0.0
+                if self._oldest_message_timestamp:
+                    lag_seconds = (datetime.now(timezone.utc) - self._oldest_message_timestamp).total_seconds()
+
+                # Create metrics object
+                metrics = ConsumerMetrics(
+                    stream_name=STREAM,
+                    consumer_name=self._consumer_name,
+                    subject=SUBJECT,
+                    messages_processed=self._messages_processed,
+                    messages_failed=self._messages_failed,
+                    last_processed_at=self._last_processed_at,
+                    oldest_message_age_seconds=lag_seconds,
+                    is_running=self._running,
+                )
+
+                # Update registry
+                registry = get_metrics_registry()
+                registry.update_consumer_metrics(self._consumer_name, metrics)
+
+            except Exception as e:
+                logger.exception(f"Error updating metrics: {e}")
+
+    def get_metrics(self) -> ConsumerMetrics:
+        """Get current consumer metrics.
+
+        Returns:
+            ConsumerMetrics object
+        """
+        lag_seconds = 0.0
+        if self._oldest_message_timestamp:
+            lag_seconds = (datetime.now(timezone.utc) - self._oldest_message_timestamp).total_seconds()
+
+        return ConsumerMetrics(
+            stream_name=STREAM,
+            consumer_name=self._consumer_name,
+            subject=SUBJECT,
+            messages_processed=self._messages_processed,
+            messages_failed=self._messages_failed,
+            last_processed_at=self._last_processed_at,
+            oldest_message_age_seconds=lag_seconds,
+            is_running=self._running,
+        )
