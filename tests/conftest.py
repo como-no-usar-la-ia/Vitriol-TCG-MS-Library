@@ -293,11 +293,18 @@ def mock_nats() -> Mock:
 
 
 @pytest.fixture
-def sample_catalog_resolved_event() -> dict[str, Any]:
-    """Sample catalog resolved event data."""
+def sample_catalog_resolved_event(ensure_test_tenant: uuid.UUID) -> dict[str, Any]:
+    """Sample catalog resolved event data.
+
+    Args:
+        ensure_test_tenant: The test tenant ID from the fixture
+
+    Returns:
+        Dictionary with event data
+    """
     import uuid
 
-    test_tenant_id = str(uuid.UUID("00000000-0000-0000-0000-000000000001"))  # Fixed UUID for tests (matches ensure_test_tenant)
+    test_tenant_id = str(ensure_test_tenant)
 
     return {
         "event_id": str(uuid.uuid4()),
@@ -385,12 +392,18 @@ async def ensure_test_tenant(db_session: AsyncSession) -> uuid.UUID:
     This fixture runs before every test to ensure there's at least one tenant
     available for tests that need a tenant_id.
 
+    Note: Uses a deterministic UUID for test reliability. The tenant is created
+    once per test session and reused across tests, which is safe because all
+    tests properly clean up their data (via the db_session fixture).
+
     Returns:
         The test tenant UUID
     """
     from sqlalchemy import text
 
-    tenant_id = uuid.UUID("00000000-0000-0000-0000-000000000001")  # Fixed UUID for tests
+    # Use namespace UUID for deterministic but unique test tenant
+    # Using DNS namespace + "test-library-tenant" for reproducibility
+    tenant_id = uuid.uuid5(uuid.NAMESPACE_DNS, "test-library-tenant.mtcg.local")
 
     # Check if tenant exists, create if not
     result = await db_session.execute(

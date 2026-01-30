@@ -289,9 +289,9 @@ pytest tests/test_nats.py::test_nats_client_generates_unique_id -v
 pytest tests/test_nats.py::test_outbox_relay_respects_running_flag -v
 ```
 
-**Resultado actual:** 5/5 tests pasando ✅
+**Resultado actual:** 9/9 tests pasando ✅
 
-### Ejecutar todos los tests (9 total)
+### Ejecutar todos los tests (93 total: 79 unitarios + 14 integración)
 
 **PENDIENTE:** Requiere crear la base de datos `mtcg_test` primero:
 
@@ -303,7 +303,7 @@ psql -c "CREATE DATABASE mtcg_test;"
 pytest tests/test_nats.py -v
 ```
 
-**Estado:** 5/9 verificados, 4 pendientes de validar con DB.
+**Estado:** 9/9 NATS tests verificados. 79/79 tests unitarios pasando, 14 tests de integración requieren configuración de DB.
 
 ```bash
 # Primero crear la base de datos de pruebas

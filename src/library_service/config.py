@@ -4,11 +4,16 @@ from functools import lru_cache
 from typing import Literal
 
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
+
+from mtcg_common.config import BaseServiceSettings
 
 
-class Settings(BaseSettings):
-    """Application settings."""
+class Settings(BaseServiceSettings):
+    """Library Service settings.
+
+    Extends BaseServiceSettings with Library-specific configuration.
+    """
 
     model_config = SettingsConfigDict(
         env_prefix="",
@@ -18,21 +23,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Database
-    database_url: str = Field(
-        default="postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg",
-        description="PostgreSQL connection URL with asyncpg driver",
-    )
-
-    # NATS
-    nats_url: str = Field(
-        default="__REDACTADO_NATS_USER_PASS__//localhost:4222",
-        description="NATS server URL",
-    )
-    nats_client_id: str | None = Field(
-        default=None,
-        description="NATS client ID (auto-generated if not provided)",
-    )
+    # Database - override with async driver
+    database_url: str = "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg"
 
     # NATS JetStream Settings
     nats_max_deliver: int = Field(
@@ -82,45 +74,23 @@ class Settings(BaseSettings):
         description="Maximum poison messages to move at once",
     )
 
-    # API
-    api_host: str = Field(
-        default="0.0.0.0",
-        description="API server host",
-    )
-    api_port: int = Field(
-        default=8002,
-        description="API server port",
-    )
-    api_workers: int = Field(
-        default=1,
-        description="Number of worker processes",
-    )
+    # API override
+    api_port: int = 8002
+    api_workers: int = 1
 
     # Logging
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
-        default="INFO",
-        description="Logging level",
-    )
-    log_format: Literal["json", "text"] = Field(
-        default="json",
-        description="Log output format",
-    )
+    log_format: Literal["json", "text"] = "json"
 
     # Multi-tenancy
-    default_tenant_id: str = Field(
-        default="default",
-        description="Default tenant ID",
-    )
+    default_tenant_id: str = "default"
 
     # Rate Limiting
-    rate_limit_per_tenant: int = Field(
-        default=60,
-        description="Requests per minute per tenant (0 = unlimited)",
-    )
-    rate_limit_burst_allowance: int = Field(
-        default=10,
-        description="Allow __REDACTADO_INTERNAL_API_SECRET__ bursts above the rate limit",
-    )
+    rate_limit_per_tenant: int = 60
+    rate_limit_burst_allowance: int = 10
+
+    def get_nats_client_id(self) -> str:
+        """Get NATS client ID, generating if not set."""
+        return super().get_nats_client_id(service_name="library")
 
 
 @lru_cache

@@ -18,7 +18,7 @@ async def test_nats_service_manager() -> None:
     """Test NatsServiceManager lifecycle."""
     from library_service.nats.client import NatsService
 
-    with patch("library_service.nats.client.nats.connect") as mock_connect:
+    with patch("mtcg_nats_common.client.nats.connect") as mock_connect:
         mock_nc = Mock()
         mock_nc.is_connected = True
         mock_nc.drain = AsyncMock()
@@ -216,12 +216,41 @@ async def test_outbox_relay_respects_running_flag() -> None:
 @pytest.mark.asyncio
 async def test_nats_client_generates_unique_id() -> None:
     """Test that NATS client ID is generated when not provided."""
-    from library_service.nats.client import get_nats_client_id
+    from library_service.nats.client import NatsService
+    from library_service.config import Settings
 
-    client_id = get_nats_client_id()
+    # Test with nats_client_id not set (should generate)
+    settings = Settings(nats_client_id=None)
+    assert settings.nats_client_id is None
 
+    # get_nats_client_id should generate a unique ID
+    client_id = settings.get_nats_client_id()
     assert client_id is not None
     assert "library-service" in client_id
+    assert "-" in client_id  # Has UUID suffix
+
+    # Test NatsService uses the generated ID format
+    with patch("mtcg_nats_common.client.nats.connect") as mock_connect:
+        mock_nc = Mock()
+        mock_nc.is_connected = True
+        mock_nc.drain = AsyncMock()
+        mock_nc.close = AsyncMock()
+        mock_js = Mock()
+        mock_nc.jetstream.return_value = mock_js
+        mock_connect.return_value = mock_nc
+
+        service = NatsService()
+        await service.connect()
+
+        # Verify the service has a client ID with the expected format
+        assert service._nats_client_id is not None
+        assert "library-service" in service._nats_client_id
+
+        await service.close()
+
+    # Test with explicit nats_client_id (should use the provided value)
+    settings2 = Settings(nats_client_id="my-custom-id")
+    assert settings2.get_nats_client_id() == "my-custom-id"
 
 
 @pytest.mark.asyncio

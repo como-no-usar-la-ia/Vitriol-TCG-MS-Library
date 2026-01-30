@@ -23,6 +23,11 @@ def create_engine() -> AsyncEngine:
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=10,
+        # Explicitly use asyncpg pool to avoid psycopg2 conflict
+        connect_args={
+            "server_settings": {"jit": "off"},
+            "prepared_statement_cache_size": 0,
+        },
     )
     return engine
 
