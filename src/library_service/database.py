@@ -89,13 +89,15 @@ async def close_db() -> None:
 
 async def wait_for_db(timeout: float = 30.0, interval: float = 0.5) -> None:
     """Wait for database to be ready."""
+    from sqlalchemy import text
+
     engine = get_engine()
     start_time = asyncio.get_event_loop().time()
 
     while True:
         try:
             async with engine.connect() as conn:
-                await conn.execute("SELECT 1")
+                await conn.execute(text("SELECT 1"))
             return
         except Exception:
             elapsed = asyncio.get_event_loop().time() - start_time
