@@ -46,7 +46,8 @@ pytestmark = pytest.mark.integration
 async def verify_nats():
     """Verify NATS is running before starting tests."""
     try:
-        nc = await NATSClient.connect("__REDACTADO_NATS_USER_PASS__//localhost:4222", connect_timeout=2)
+        nc = NATSClient()
+        await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//localhost:4222"], connect_timeout=2)
         await nc.close()
     except Exception as e:
         pytest.skip(f"NATS not available: {e}")
@@ -55,7 +56,8 @@ async def verify_nats():
 @pytest_asyncio.fixture(scope="session")
 async def nats_streams(verify_nats):
     """Ensure NATS streams are created."""
-    nc = await NATSClient.connect("__REDACTADO_NATS_USER_PASS__//localhost:4222")
+    nc = NATSClient()
+    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//localhost:4222"])
     js = nc.jetstream()
 
     # Create S_EVT stream if not exists
@@ -76,7 +78,8 @@ async def nats_streams(verify_nats):
 @pytest_asyncio.fixture(scope="function")
 async def nats_client(nats_streams):
     """Create NATS client for each test."""
-    nc = await NATSClient.connect("__REDACTADO_NATS_USER_PASS__//localhost:4222")
+    nc = NATSClient()
+    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//localhost:4222"])
     yield nc
     await nc.close()
 

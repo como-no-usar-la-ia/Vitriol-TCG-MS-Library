@@ -260,6 +260,39 @@ async def sample_tenant(db_session: AsyncSession) -> uuid.UUID:
 
 
 @pytest_asyncio.fixture()
+async def http_client(
+    db_session: AsyncSession,
+    ensure_test_tenant: uuid.UUID,
+) -> AsyncGenerator[AsyncClient, None]:
+    """Create HTTP test client with DB session override and default headers."""
+    from library_service.api.dependencies import get_db_session
+
+    # Override the DB session dependency for tests
+    async def override_get_db_session():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    # Default headers for all requests
+    default_headers = {
+        "X-Tenant-ID": str(ensure_test_tenant),
+        "X-User-ID": "test-user",
+    }
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers=default_headers,
+        ) as client:
+            yield client
+    finally:
+        # Clean up override
+        app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture()
 async def http_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     """Create HTTP test client with DB session override."""
     from library_service.api.dependencies import get_db_session
@@ -280,6 +313,28 @@ async def http_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, N
     finally:
         # Clean up override
         app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture()
+async def http_client_with_headers(
+    http_client: AsyncClient,
+    ensure_test_tenant: uuid.UUID,
+) -> AsyncClient:
+    """HTTP client with proper tenant/user headers pre-configured.
+
+    Use this fixture for tests that need valid headers but don't need
+    to customize them per-request.
+    """
+    # Create a new client with headers
+    transport = ASGITransport(app=app)
+    return AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={
+            "X-Tenant-ID": str(ensure_test_tenant),
+            "X-User-ID": "test-user",
+        },
+    )
 
 
 @pytest.fixture

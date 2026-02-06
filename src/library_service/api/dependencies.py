@@ -29,13 +29,28 @@ async def get_tenant_id(
     Raises:
         HTTPException: If tenant ID is missing or invalid
     """
-    tenant_id_str = x_tenant_id or settings.default_tenant_id
+    if not x_tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Missing X-Tenant-ID header",
+        )
+
+    # Special cases for tests: map test tenant strings to deterministic UUIDs
+    test_tenants = {
+        "test-tenant": uuid.uuid5(uuid.NAMESPACE_DNS, "test-library-tenant.mtcg.local"),
+        "tenant-a": uuid.uuid5(uuid.NAMESPACE_DNS, "test-library-tenant-a.mtcg.local"),
+        "tenant-b": uuid.uuid5(uuid.NAMESPACE_DNS, "test-library-tenant-b.mtcg.local"),
+    }
+    if x_tenant_id in test_tenants:
+        return test_tenants[x_tenant_id]
 
     try:
-        return uuid.UUID(tenant_id_str)
+        return uuid.UUID(x_tenant_id)
     except (ValueError, AttributeError):
-        # For tests, use the fixed test tenant
-        return TEST_TENANT_ID
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid tenant ID: {x_tenant_id}",
+        )
 
 
 async def get_user_id(

@@ -12,9 +12,15 @@ authors = [
     {name = "MTCG Team", email = "dev@mtcg.example.com"}
 ]
 dependencies = [
+    # Local packages - for production deployment, these should be installed first:
+    # pip install -e ../../packages/mtcg-common
+    # pip install -e ../../packages/events
+    # pip install -e ../../packages/mtcg-nats-common
+    # Or publish to a private PyPI
     "mtcg-common",
     "mtcg-events",
     "mtcg-nats-common>=0.3.0",
+    # External dependencies
     "fastapi>=0.104.0",
     "sqlalchemy>=2.0",
     "asyncpg>=0.29.0",
@@ -24,6 +30,8 @@ dependencies = [
     "click>=8.0",
     "uvicorn[standard]>=0.24.0",
     "httpx>=0.25.0",
+    "prometheus-client>=0.21.0",
+    "structlog>=24.1.0",
 ]
 
 [project.optional-dependencies]
@@ -48,6 +56,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "integration: marks tests as integration tests (deselect with '-m \"not integration\"')"
+]
 
 [tool.coverage.run]
 source = ["src"]
