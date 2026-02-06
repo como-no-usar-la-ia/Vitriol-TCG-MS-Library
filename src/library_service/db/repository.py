@@ -17,6 +17,7 @@ from library_service.db.models import (
 )
 from mtcg_events.types import CardCondition
 
+logger = logging.getLogger(__name__)
 
 # Import CatalogItem for joins - shared database
 try:
@@ -25,8 +26,6 @@ except ImportError:
     # Fallback for when catalog service is not installed
     CatalogItem = None
     logger.warning("CatalogItem model not available - catalog filters disabled")
-
-logger = logging.getLogger(__name__)
 
 
 class LibraryRepository:

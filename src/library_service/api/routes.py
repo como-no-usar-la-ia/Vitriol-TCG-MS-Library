@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import IntegrityError
 
 from library_service.api.dependencies import DbSession, TenantId, UserId
 from library_service.api.schemas import (
@@ -495,15 +496,21 @@ async def create_location(
     repo = LibraryRepository(session)
     library = await repo.get_or_create_library(tenant_id, user_id)
 
-    location = await repo.create_location(
-        library_id=library.id,
-        name=data.name,
-        description=data.description,
-        location_type=data.location_type.value if data.location_type else None,
-    )
-
-    await session.commit()
-    await session.refresh(location)
+    try:
+        location = await repo.create_location(
+            library_id=library.id,
+            name=data.name,
+            description=data.description,
+            location_type=data.location_type.value if data.location_type else None,
+        )
+        await session.commit()
+        await session.refresh(location)
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Location with name '{data.name}' already exists in this library",
+        )
 
     return LocationResponse(
         id=location.id,
