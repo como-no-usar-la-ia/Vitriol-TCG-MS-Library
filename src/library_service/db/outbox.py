@@ -13,9 +13,12 @@ from mtcg_nats_common import (
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from library_service.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 SERVICE_NAME = "library"
+DEFAULT_MAX_RETRY_COUNT = 5
 
 
 @dataclass
@@ -45,15 +48,23 @@ class OutboxRepository(BaseOutboxRepository):
         """Get service name for filtering."""
         return SERVICE_NAME
 
-    async def get_unpublished(self, limit: int = 100) -> list[OutboxEventRow]:
+    async def get_unpublished(self, limit: int = 100, max_retry_count: int | None = None) -> list[OutboxEventRow]:
         """Get unpublished events.
 
         Args:
             limit: Maximum events to return
+            max_retry_count: Maximum retry count (defaults to LIBRARY_OUTBOX_MAX_RETRY_COUNT env var, default: 5)
 
         Returns:
             List of unpublished events
         """
+        if max_retry_count is None:
+            try:
+                settings = get_settings()
+                max_retry_count = settings.outbox_max_retry_count
+            except Exception:
+                max_retry_count = DEFAULT_MAX_RETRY_COUNT
+
         result = await self._session.execute(
             text("""
                 SELECT id, service_name, event_id, event_type, payload, retry_count,
@@ -61,12 +72,12 @@ class OutboxRepository(BaseOutboxRepository):
                 FROM outbox_event_unified
                 WHERE service_name = :service_name
                   AND published = FALSE
-                  AND retry_count < 5
+                  AND retry_count < :max_retry_count
                 ORDER BY occurred_at
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED
             """),
-            {"service_name": SERVICE_NAME, "limit": limit},
+            {"service_name": SERVICE_NAME, "limit": limit, "max_retry_count": max_retry_count},
         )
 
         events: list[OutboxEventRow] = []

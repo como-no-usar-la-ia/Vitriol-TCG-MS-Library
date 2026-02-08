@@ -111,6 +111,7 @@ async def list_library(
     colors: str | None = Query(None, description="Filter by colors, comma-separated (e.g., U,B for UB cards)"),
     min_price: float | None = Query(None, ge=0, description="Filter by minimum USD price"),
     max_price: float | None = Query(None, ge=0, description="Filter by maximum USD price"),
+    catalog_card_id: str | None = Query(None, description="Filter by catalog card ID (exact match)"),
 ) -> LibraryListResponse:
     """List items in the user's library.
 
@@ -148,6 +149,7 @@ async def list_library(
         colors=colors_list,
         min_price=min_price,
         max_price=max_price,
+        catalog_item_id=catalog_card_id,
     )
 
     return LibraryListResponse(
@@ -207,8 +209,11 @@ async def create_item(
     # Get or create library
     library = await repo.get_or_create_library(tenant_id, user_id)
 
-    # Generate catalog_item_id from catalog_card_id (consistent with handler)
-    catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, request.catalog_card_id)
+    # Resolve catalog_item_id: use directly if valid UUID, else derive via UUID v5
+    try:
+        catalog_item_id = uuid.UUID(request.catalog_card_id)
+    except ValueError:
+        catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, request.catalog_card_id)
 
     # Create item
     item, was_created = await repo.upsert_item(

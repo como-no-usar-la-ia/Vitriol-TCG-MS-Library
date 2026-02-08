@@ -13,6 +13,7 @@ from library_service.db.models import (
     LibraryItem,
     LibraryItemAudit,
     LibraryLocation,
+    Tenant,
     UserLibrary,
 )
 from mtcg_events.types import CardCondition
@@ -39,6 +40,25 @@ class LibraryRepository:
         """
         self._session = session
 
+    async def _ensure_tenant_exists(self, tenant_id: uuid.UUID) -> None:
+        """Ensure tenant record exists, auto-provisioning if needed.
+
+        Args:
+            tenant_id: Tenant UUID to check/create
+        """
+        result = await self._session.execute(
+            select(Tenant).where(Tenant.id == tenant_id)
+        )
+        if result.scalar_one_or_none() is None:
+            tenant = Tenant(
+                id=tenant_id,
+                code=f"auto-{str(tenant_id)[:8]}",
+                name="Auto-provisioned Tenant",
+            )
+            self._session.add(tenant)
+            await self._session.flush()
+            logger.info(f"Auto-provisioned tenant {tenant_id}")
+
     async def get_or_create_library(
         self,
         tenant_id: uuid.UUID,
@@ -48,7 +68,7 @@ class LibraryRepository:
         """Get or create user library.
 
         Args:
-            tenant_id: Tenant UUID (must exist in tenant table)
+            tenant_id: Tenant UUID (auto-provisioned if not exists)
             user_id: User identifier
             name: Library name (for new libraries)
 
@@ -66,6 +86,7 @@ class LibraryRepository:
         library = result.scalar_one_or_none()
 
         if library is None:
+            await self._ensure_tenant_exists(tenant_id)
             library = UserLibrary(
                 tenant_id=tenant_id,
                 user_id=user_id,
@@ -147,6 +168,7 @@ class LibraryRepository:
         colors: list[str] | None = None,
         min_price: float | None = None,
         max_price: float | None = None,
+        catalog_item_id: str | None = None,
     ) -> tuple[list[LibraryItem], int]:
         """Get items from library with pagination and filtering.
 
@@ -161,6 +183,7 @@ class LibraryRepository:
             colors: Filter by color identity (e.g., ["U", "B"] for UB cards)
             min_price: Filter by minimum USD price
             max_price: Filter by maximum USD price
+            catalog_item_id: Filter by specific catalog item ID (exact match)
 
         Returns:
             Tuple of (items list, total count)
@@ -218,6 +241,9 @@ class LibraryRepository:
                 (CatalogItem.attributes["prices"]["usd"].astext.cast(Float))
                 <= max_price
             )
+
+        if catalog_item_id:
+            conditions.append(LibraryItem.catalog_item_id == uuid.UUID(catalog_item_id))
 
         if conditions:
             query = query.where(and_(*conditions))
@@ -355,6 +381,7 @@ class LibraryRepository:
                 catalog_item_id=catalog_item_id,
                 quantity=quantity,
                 condition=condition,
+                condition_enum=condition,
                 language=language,
                 is_foil=is_foil,
                 tags=tags or [],

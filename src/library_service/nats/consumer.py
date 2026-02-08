@@ -8,6 +8,7 @@ from nats.js import JetStreamContext
 from nats.js.api import ConsumerConfig, AckPolicy, DeliverPolicy
 
 from library_service.api.metrics import ConsumerMetrics, get_metrics_registry
+from library_service.config import get_settings
 from library_service.database import get_session_factory
 from library_service.nats.handlers import CatalogResolvedHandler, CONSUMER_NAME
 
@@ -48,13 +49,14 @@ class CatalogResolvedConsumer:
 
         Creates/updates durable consumer and begins fetching messages.
         """
+        settings = get_settings()
         # Configure durable consumer
         config = ConsumerConfig(
             durable_name=self._consumer_name,
             filter_subject=SUBJECT,
             ack_policy=AckPolicy.EXPLICIT,
-            max_deliver=5,  # Retries before DLQ
-            ack_wait=30,  # 30 seconds to process
+            max_deliver=settings.nats_max_deliver,
+            ack_wait=settings.nats_ack_wait_seconds,
             deliver_policy=DeliverPolicy.ALL,
         )
 

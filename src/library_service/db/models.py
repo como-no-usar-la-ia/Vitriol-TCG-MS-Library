@@ -4,7 +4,19 @@ import datetime
 import uuid
 from enum import StrEnum
 
-from sqlalchemy import Date, DateTime, Integer, String, Text, func, text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -34,13 +46,41 @@ class AuditAction(StrEnum):
     REMOVED = "removed"
 
 
+class Tenant(Base):
+    """Tenant for multi-tenancy support."""
+
+    __tablename__ = "tenant"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
+    code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    settings: Mapped[dict] = mapped_column(JSONB, default={}, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+    def __repr__(self) -> str:
+        return f"<Tenant(id={self.id}, code={self.code}, name={self.name})>"
+
+
 class UserLibrary(Base):
     """User library (collection)."""
 
     __tablename__ = "user_library"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", name="user_library_tenant_id_user_id_key"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID, nullable=False, index=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID, ForeignKey("tenant.id"), nullable=False, index=True,
+    )
     user_id: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False, default="My Collection")
     settings: Mapped[dict] = mapped_column(JSONB, nullable=False, default={})
@@ -64,10 +104,15 @@ class LibraryLocation(Base):
     """Physical location within a library."""
 
     __tablename__ = "library_location"
+    __table_args__ = (
+        UniqueConstraint("library_id", "name", name="library_location_library_id_name_key"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    library_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("user_library.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     location_type: Mapped[str | None] = mapped_column(
         String(50),
@@ -95,12 +140,24 @@ class LibraryItem(Base):
     """Card item in user library."""
 
     __tablename__ = "library_item"
+    __table_args__ = (
+        UniqueConstraint(
+            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id",
+            name="library_item_library_id_catalog_item_id_condition_language__key",
+        ),
+        CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
-    library_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
-    location_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True, index=True)
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("user_library.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    location_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("library_location.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
 
-    # Card identification - references catalog_item table
+    # Card identification - references catalog_item table (FK enforced at DB level,
+    # not in SQLAlchemy model since catalog_item belongs to catalog service)
     catalog_item_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
 
     # Card properties

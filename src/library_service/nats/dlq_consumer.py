@@ -7,9 +7,13 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from nats.js import JetStreamContext
 from nats.js.api import ConsumerConfig, AckPolicy, DeliverPolicy
+
+if TYPE_CHECKING:
+    from library_service.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,7 @@ class DLQConsumer:
         js: JetStreamContext,
         session_factory,
         consumer_name: str = CONSUMER_NAME,
+        ack_wait_seconds: int = 30,
     ) -> None:
         """Initialize DLQ consumer.
 
@@ -40,10 +45,12 @@ class DLQConsumer:
             js: JetStream context
             session_factory: Factory for creating DB sessions
             consumer_name: Consumer name for durable subscription
+            ack_wait_seconds: Time in seconds to wait for ACK before redelivery
         """
         self._js = js
         self._session_factory = session_factory
         self._consumer_name = consumer_name
+        self._ack_wait_seconds = ack_wait_seconds
         self._subscription = None
         self._running = False
 
@@ -58,7 +65,7 @@ class DLQConsumer:
             filter_subject=DLQ_SUBJECT,
             ack_policy=AckPolicy.EXPLICIT,
             max_deliver=1,  # Only process once from DLQ
-            ack_wait=30,  # 30 seconds to process
+            ack_wait=self._ack_wait_seconds,
             deliver_policy=DeliverPolicy.ALL,
         )
 

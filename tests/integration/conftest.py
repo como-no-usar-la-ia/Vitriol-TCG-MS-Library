@@ -4,6 +4,7 @@ These fixtures use a real PostgreSQL database for integration testing.
 """
 
 import asyncio
+import os
 import uuid
 from collections.abc import AsyncGenerator
 
@@ -17,7 +18,10 @@ from library_service.db.models import Base
 
 
 # Integration test database URL
-TEST_DATABASE_URL = "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg"
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL",
+    "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg"
+)
 
 
 @pytest.fixture(scope="session")

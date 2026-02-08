@@ -5,22 +5,19 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
-# Fixed test tenant UUID (matches ensure_test_tenant fixture)
-TEST_TENANT_ID = str(uuid.UUID("00000000-0000-0000-0000-000000000001"))
-
 # Import the decorator from the conftest module
 from .conftest import catalog_required
 
 
 @catalog_required
 @pytest.mark.asyncio
-async def test_filter_by_set_code(http_client: AsyncClient, db_session) -> None:
+async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by set code."""
     from library_service.db.models import UserLibrary, LibraryItem
     from catalog_service.db.models import CatalogItem, Game
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using tenant from ensure_test_tenant fixture
+    tenant_id = ensure_test_tenant
     library = UserLibrary(
         tenant_id=tenant_id,
         user_id="test-user",
@@ -73,7 +70,7 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?set_code=dmu",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -87,13 +84,13 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session) -> None:
 
 @catalog_required
 @pytest.mark.asyncio
-async def test_filter_by_colors(http_client: AsyncClient, db_session) -> None:
+async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by color identity."""
     from library_service.db.models import UserLibrary, LibraryItem
     from catalog_service.db.models import CatalogItem, Game
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using tenant from ensure_test_tenant fixture
+    tenant_id = ensure_test_tenant
     library = UserLibrary(
         tenant_id=tenant_id,
         user_id="test-user",
@@ -151,7 +148,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?colors=U",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -164,7 +161,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?colors=U,B",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -176,13 +173,13 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session) -> None:
 
 @catalog_required
 @pytest.mark.asyncio
-async def test_filter_by_price_range(http_client: AsyncClient, db_session) -> None:
+async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by price range."""
     from library_service.db.models import UserLibrary, LibraryItem
     from catalog_service.db.models import CatalogItem, Game
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using tenant from ensure_test_tenant fixture
+    tenant_id = ensure_test_tenant
     library = UserLibrary(
         tenant_id=tenant_id,
         user_id="test-user",
@@ -240,7 +237,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session) -> No
     response = await http_client.get(
         "/library?min_price=1.00",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -253,7 +250,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session) -> No
     response = await http_client.get(
         "/library?max_price=5.00",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -266,7 +263,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session) -> No
     response = await http_client.get(
         "/library?min_price=1.00&max_price=5.00",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -277,12 +274,12 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session) -> No
 
 
 @pytest.mark.asyncio
-async def test_filter_invalid_color(http_client: AsyncClient) -> None:
+async def test_filter_invalid_color(http_client: AsyncClient, ensure_test_tenant) -> None:
     """Test filtering with invalid color returns 400."""
     response = await http_client.get(
         "/library?colors=X",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -293,13 +290,13 @@ async def test_filter_invalid_color(http_client: AsyncClient) -> None:
 
 @catalog_required
 @pytest.mark.asyncio
-async def test_combined_filters(http_client: AsyncClient, db_session) -> None:
+async def test_combined_filters(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test combining multiple filters."""
     from library_service.db.models import UserLibrary, LibraryItem
     from catalog_service.db.models import CatalogItem, Game
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using tenant from ensure_test_tenant fixture
+    tenant_id = ensure_test_tenant
     library = UserLibrary(
         tenant_id=tenant_id,
         user_id="test-user",
@@ -357,7 +354,7 @@ async def test_combined_filters(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?set_code=dmu&colors=U",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -370,7 +367,7 @@ async def test_combined_filters(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?set_code=dmu&min_price=2.00",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )

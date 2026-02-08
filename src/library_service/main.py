@@ -168,24 +168,30 @@ def consumer(max_reconnect: int | None) -> None:
 
     async def run_consumer() -> None:
         """Run consumer with shutdown handling."""
-        manager = NatsServiceManager(max_reconnect_attempts=max_reconnect)
+        from library_service.nats.client import get_nats_service, close_nats_service
+        from library_service.nats.consumer import CatalogResolvedConsumer
 
-        async def signal_handler():
-            logger.info("Received shutdown signal, stopping consumer...")
-            await manager.close()
+        # Initialize NATS
+        nats_service = await get_nats_service()
 
-        loop = asyncio.get_event_loop()
-        loop.add_signal_handler(signal.SIGINT, lambda: asyncio.create_task(signal_handler()))
-        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.create_task(signal_handler()))
+        # Create and start consumer
+        consumer_instance = CatalogResolvedConsumer(
+            js=nats_service.jetstream,
+        )
+
+        def signal_handler(sig, frame):
+            logger.info("Received shutdown signal")
+            sys.exit(0)
+
+        signal.signal(signal.SIGINT, signal_handler)
+        signal.signal(signal.SIGTERM, signal_handler)
 
         try:
-            async with manager:
-                js = manager.get_service().jetstream
-                consumer = CatalogResolvedConsumer(js)
-                await consumer.start()
-        except Exception as e:
-            logger.error("Consumer error", error=str(e), exc_info=True)
-            sys.exit(1)
+            await consumer_instance.start()
+        except KeyboardInterrupt:
+            logger.info("Received interrupt, shutting down...")
+            await consumer_instance.stop()
+            await close_nats_service()
 
     asyncio.run(run_consumer())
 
@@ -208,24 +214,31 @@ def outbox_relay(max_reconnect: int | None) -> None:
 
     async def run_relay() -> None:
         """Run relay with shutdown handling."""
-        manager = NatsServiceManager(max_reconnect_attempts=max_reconnect)
+        from library_service.nats.client import get_nats_service, close_nats_service
+        from library_service.nats.publisher import OutboxRelay
 
-        async def signal_handler():
-            logger.info("Received shutdown signal, stopping relay...")
-            await manager.close()
+        # Initialize NATS
+        nats_service = await get_nats_service()
 
-        loop = asyncio.get_event_loop()
-        loop.add_signal_handler(signal.SIGINT, lambda: asyncio.create_task(signal_handler()))
-        loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.create_task(signal_handler()))
+        # Create and start relay
+        relay = OutboxRelay(
+            js=nats_service.jetstream,
+            session_factory=get_session_factory,
+        )
+
+        def signal_handler(sig, frame):
+            logger.info("Received shutdown signal")
+            sys.exit(0)
+
+        signal.signal(signal.SIGINT, signal_handler)
+        signal.signal(signal.SIGTERM, signal_handler)
 
         try:
-            async with manager:
-                js = await manager.get_service()
-                relay = OutboxRelay(js, lambda: get_session_factory)
-                await relay.start()
-        except Exception as e:
-            logger.error("Relay error", error=str(e), exc_info=True)
-            sys.exit(1)
+            await relay.start()
+        except KeyboardInterrupt:
+            logger.info("Received interrupt, shutting down...")
+            await relay.stop()
+            await close_nats_service()
 
     asyncio.run(run_relay())
 
@@ -261,7 +274,11 @@ def dlq_consumer(max_reconnect: int | None) -> None:
         try:
             async with manager:
                 js = await manager.get_service()
-                dlq = DLQConsumer(js, lambda: get_session_factory)
+                dlq = DLQConsumer(
+                    js,
+                    lambda: get_session_factory,
+                    ack_wait_seconds=settings.dlq_ack_wait_seconds if hasattr(settings, "dlq_ack_wait_seconds") else 30,
+                )
                 await dlq.start()
         except Exception as e:
             logger.error("DLQ consumer error", error=str(e), exc_info=True)

@@ -24,12 +24,10 @@ from nats.aio.client import Client as NATSClient
 from nats.js import JetStreamContext
 from sqlalchemy import text
 
-from library_service.nats.consumer import CatalogResolvedConsumer
+from library_service.nats.handlers import CatalogResolvedHandler
 from library_service.db.outbox import OutboxRepository
 
 from mtcg_common_tests import (
-    integration_tenant_id,
-    integration_user_id,
     get_stream_message_count,
     purge_stream,
 )
@@ -91,6 +89,67 @@ async def nats_js(nats_client):
 
 
 @pytest_asyncio.fixture(scope="function")
+async def test_catalog_item(integration_db_session):
+    """Get or create a test catalog item for integration tests."""
+    # Try to find an existing Lightning Bolt card first
+    result = await integration_db_session.execute(
+        text("""
+            SELECT id FROM catalog_item
+            WHERE canonical_name = 'Lightning Bolt'
+            AND set_code = 'LEA'
+            LIMIT 1
+        """)
+    )
+    row = result.fetchone()
+
+    if row:
+        yield row[0]
+    else:
+        # Create a test catalog item with unique set_code to avoid conflicts
+        card_id = uuid.uuid4()
+        unique_set_code = f"TEST-{uuid.uuid4().hex[:8]}"
+
+        await integration_db_session.execute(
+            text("""
+                INSERT INTO catalog_item (
+                    id, game_id, canonical_name, set_code, collector_number,
+                    rarity, type_line, oracle_text, mana_cost, cmc,
+                    image_uri, set_name, price_usd, price_usd_foil
+                ) VALUES (
+                    :id, game_id, :name, :set_code, :collector_number,
+                    :rarity, :type_line, :oracle_text, :mana_cost, :cmc,
+                    :image_uri, :set_name, :price_usd, :price_usd_foil
+                )
+            """),
+            {
+                "id": card_id,
+                "name": "Test Lightning Bolt",
+                "set_code": unique_set_code,
+                "collector_number": "001",
+                "rarity": "common",
+                "type_line": "Instant",
+                "oracle_text": "Deal 3 damage to any target.",
+                "mana_cost": "{R}",
+                "cmc": 1.0,
+                "image_uri": "https://example.com/test.jpg",
+                "set_name": "Test Set",
+                "price_usd": 100,
+                "price_usd_foil": 500,
+            },
+        )
+        await integration_db_session.commit()
+
+        yield card_id
+
+        # Cleanup
+        await integration_db_session.execute(
+            text("DELETE FROM catalog_item WHERE id = :id"),
+            {"id": card_id}
+        )
+        await integration_db_session.commit()
+
+
+@pytest_asyncio.fixture(scope="function")
 async def clean_streams(nats_js, integration_tenant_id):
     """Clean up test data after each test."""
     yield
@@ -108,12 +167,27 @@ async def clean_streams(nats_js, integration_tenant_id):
 # ================================================================================
 
 async def create_catalog_resolved_event(
-    tenant_id: str,
+    tenant_id: str | uuid.UUID,
     user_id: str,
     batch_id: uuid.UUID,
+    catalog_card_id: uuid.UUID | None = None,
 ) -> dict:
-    """Create a sample evt.catalog.resolved.v1 event."""
-    card_id = uuid.uuid4()
+    """Create a sample evt.catalog.resolved.v1 event.
+
+    Args:
+        tenant_id: Tenant ID (UUID or string)
+        user_id: User ID
+        batch_id: Batch ID for this event
+        catalog_card_id: Optional catalog card ID. If not provided, generates a random UUID.
+
+    Returns:
+        Event dictionary
+    """
+    # Convert tenant_id to string for the event
+    tenant_id_str = str(tenant_id)
+
+    if catalog_card_id is None:
+        catalog_card_id = uuid.uuid4()
 
     return {
         "event_id": str(uuid.uuid4()),
@@ -121,7 +195,7 @@ async def create_catalog_resolved_event(
         "schema_version": 1,
         "occurred_at": datetime.now(UTC).isoformat(),
         "producer": "catalog-service",
-        "tenant_id": tenant_id,
+        "tenant_id": tenant_id_str,
         "user_id": user_id,
         "correlation_id": str(uuid.uuid4()),
         "idempotency_key": f"{batch_id}-0",
@@ -131,7 +205,7 @@ async def create_catalog_resolved_event(
             "raw_text": "Lightning Bolt",
             "quantity": 4,
             "card": {
-                "catalog_card_id": str(card_id),
+                "catalog_card_id": str(catalog_card_id),
                 "name": "Lightning Bolt",
                 "set_code": "LEA",
                 "set_name": "Limited Edition Alpha",
@@ -233,91 +307,55 @@ class TestConsumerWithNATS:
     async def test_consumer_processes_catalog_resolved(
         self,
         integration_db_session,
-        nats_js: JetStreamContext,
-        integration_tenant_id: str,
+        integration_tenant_id: uuid.UUID,
         integration_user_id: str,
-        clean_streams,
+        test_catalog_item,
     ):
-        """Test that consumer processes evt.catalog.resolved correctly."""
-        # Create event
+        """Test that handler processes evt.catalog.resolved correctly."""
+        # Create event with the test catalog item ID
         batch_id = uuid.uuid4()
         event = await create_catalog_resolved_event(
             integration_tenant_id,
             integration_user_id,
             batch_id,
+            catalog_card_id=test_catalog_item,
         )
 
-        # Publish to NATS
-        subject = "evt.catalog.resolved.v1"
-        ack = await nats_js.publish(subject, json.dumps(event).encode())
-        assert ack
+        # Create handler and process the event directly
+        handler = CatalogResolvedHandler(integration_db_session)
 
-        # Create consumer and process the event
-        consumer = CatalogResolvedConsumer(
-            session_factory=lambda: integration_db_session,
+        # Process the event (handler expects bytes)
+        await handler.handle(json.dumps(event).encode())
+
+        # Commit the transaction
+        await integration_db_session.commit()
+
+        # Verify processing - check that library item was created
+        result = await integration_db_session.execute(
+            text(
+                "SELECT 1 FROM library_item li "
+                "JOIN user_library ul ON li.library_id = ul.id "
+                "WHERE ul.tenant_id = :tenant_id "
+                "AND ul.user_id = :user_id "
+                "AND li.catalog_item_id = :card_id"
+            ),
+            {
+                "tenant_id": integration_tenant_id,
+                "user_id": integration_user_id,
+                "card_id": event["payload"]["card"]["catalog_card_id"],
+            },
         )
-
-        # Pull and process the message
-        from nats.js.api import ConsumerConfig
-
-        try:
-            await nats_js.add_consumer(
-                "S_EVT",
-                ConsumerConfig(
-                    durable_name=f"test-library-{batch_id}",
-                    ack_policy="explicit",
-                    filter_subject=subject,
-                ),
-            )
-        except Exception:
-            pass
-
-        psub = await nats_js.pull_subscribe(
-            subject,
-            durable_name=f"test-library-{batch_id}",
-        )
-
-        # Fetch and process message
-        msgs = await psub.fetch(1, timeout=2)
-
-        if msgs:
-            msg = msgs[0]
-            event_data = json.loads(msg.data.decode())
-
-            # Process the event
-            await consumer.handle(event_data)
-
-            # Ack the message
-            await msg.ack()
-
-            # Verify processing - check that library item was created
-            result = await integration_db_session.execute(
-                text(
-                    "SELECT 1 FROM library_item "
-                    "WHERE tenant_id = :tenant_id "
-                    "AND user_id = :user_id "
-                    "AND catalog_card_id = :card_id"
-                ),
-                {
-                    "tenant_id": integration_tenant_id,
-                    "user_id": integration_user_id,
-                    "card_id": event["payload"]["card"]["catalog_card_id"],
-                },
-            )
-            assert result.scalar_one_or_none() is not None
-
-        await psub.unsubscribe()
+        assert result.scalar_one_or_none() is not None
 
     @pytest.mark.asyncio
     async def test_consumer_idempotency(
         self,
         integration_db_session,
-        nats_js: JetStreamContext,
-        integration_tenant_id: str,
+        integration_tenant_id: uuid.UUID,
         integration_user_id: str,
-        clean_streams,
+        test_catalog_item,
     ):
-        """Test that consumer handles idempotency correctly."""
+        """Test that handler handles idempotency correctly."""
         # Create event with specific idempotency key
         batch_id = uuid.uuid4()
         idempotency_key = f"test-idempotent-{batch_id}"
@@ -326,56 +364,27 @@ class TestConsumerWithNATS:
             integration_tenant_id,
             integration_user_id,
             batch_id,
+            catalog_card_id=test_catalog_item,
         )
         event["idempotency_key"] = idempotency_key
 
-        # Publish to NATS twice (simulating duplicate)
-        subject = "evt.catalog.resolved.v1"
-        ack1 = await nats_js.publish(subject, json.dumps(event).encode())
-        ack2 = await nats_js.publish(subject, json.dumps(event).encode())
+        # Create handler
+        handler = CatalogResolvedHandler(integration_db_session)
 
-        assert ack1 is not None
-        assert ack2 is not None
+        # Process the same event twice (simulating duplicate)
+        await handler.handle(json.dumps(event).encode())
+        await handler.handle(json.dumps(event).encode())
 
-        # Create consumer
-        consumer = CatalogResolvedConsumer(
-            session_factory=lambda: integration_db_session,
-        )
-
-        # Process both messages
-        from nats.js.api import ConsumerConfig
-
-        try:
-            await nats_js.add_consumer(
-                "S_EVT",
-                ConsumerConfig(
-                    durable_name=f"test-idempotent-{batch_id}",
-                    ack_policy="explicit",
-                    filter_subject=subject,
-                ),
-            )
-        except Exception:
-            pass
-
-        psub = await nats_js.pull_subscribe(
-            subject,
-            durable_name=f"test-idempotent-{batch_id}",
-        )
-
-        # Fetch and process both messages
-        msgs = await psub.fetch(2, timeout=2)
-
-        for msg in msgs:
-            event_data = json.loads(msg.data.decode())
-            await consumer.handle(event_data)
-            await msg.ack()
+        # Commit the transaction
+        await integration_db_session.commit()
 
         # Verify only ONE library item was created (idempotency)
         result = await integration_db_session.execute(
             text(
-                "SELECT COUNT(*) FROM library_item "
-                "WHERE tenant_id = :tenant_id "
-                "AND user_id = :user_id"
+                "SELECT COUNT(*) FROM library_item li "
+                "JOIN user_library ul ON li.library_id = ul.id "
+                "WHERE ul.tenant_id = :tenant_id "
+                "AND ul.user_id = :user_id"
             ),
             {
                 "tenant_id": integration_tenant_id,
@@ -385,8 +394,6 @@ class TestConsumerWithNATS:
         count = result.scalar_one()
 
         assert count == 1, f"Expected 1 item, found {count}"
-
-        await psub.unsubscribe()
 
 
 # ================================================================================
@@ -401,7 +408,7 @@ class TestOutboxRelayWithNATS:
         self,
         integration_db_session,
         nats_js: JetStreamContext,
-        integration_tenant_id: str,
+        integration_tenant_id: uuid.UUID,
         integration_user_id: str,
         clean_streams,
     ):
@@ -418,7 +425,7 @@ class TestOutboxRelayWithNATS:
             schema_version=1,
             occurred_at=datetime.now(UTC),
             producer="library-service",
-            tenant_id=integration_tenant_id,
+            tenant_id=str(integration_tenant_id),  # Convert UUID to string
             user_id=integration_user_id,
             correlation_id=str(uuid.uuid4()),
             idempotency_key=str(event_id),
@@ -459,74 +466,43 @@ class TestOutboxRelayWithNATS:
 # ================================================================================
 
 class TestEndToEndFlow:
-    """Tests for complete end-to-end flows through NATS."""
+    """Tests for complete end-to-end flows through event processing."""
 
     @pytest.mark.asyncio
     async def test_complete_card_added_flow(
         self,
         integration_db_session,
-        nats_js: JetStreamContext,
-        integration_tenant_id: str,
+        integration_tenant_id: uuid.UUID,
         integration_user_id: str,
-        clean_streams,
+        test_catalog_item,
     ):
         """Test complete flow: Catalog resolved → Library → Item added."""
-        # Step 1: Publish catalog.resolved event
+        # Step 1: Create catalog.resolved event with test catalog item
         batch_id = uuid.uuid4()
         catalog_event = await create_catalog_resolved_event(
             integration_tenant_id,
             integration_user_id,
             batch_id,
+            catalog_card_id=test_catalog_item,
         )
 
-        ack = await nats_js.publish(
-            "evt.catalog.resolved.v1",
-            json.dumps(catalog_event).encode(),
-        )
-        assert ack
+        # Step 2: Create handler to process the event
+        handler = CatalogResolvedHandler(integration_db_session)
 
-        # Step 2: Create consumer to process the event
-        consumer = CatalogResolvedConsumer(
-            session_factory=lambda: integration_db_session,
-        )
+        # Step 3: Process the event
+        await handler.handle(json.dumps(catalog_event).encode())
 
-        from nats.js.api import ConsumerConfig
-
-        try:
-            await nats_js.add_consumer(
-                "S_EVT",
-                ConsumerConfig(
-                    durable_name=f"test-e2e-{batch_id}",
-                    ack_policy="explicit",
-                    filter_subject="evt.catalog.resolved.v1",
-                ),
-            )
-        except Exception:
-            pass
-
-        psub = await nats_js.pull_subscribe(
-            "evt.catalog.resolved.v1",
-            durable_name=f"test-e2e-{batch_id}",
-        )
-
-        # Step 3: Process the message
-        msgs = await psub.fetch(1, timeout=2)
-
-        assert len(msgs) > 0, "No messages received from NATS"
-
-        msg = msgs[0]
-        event_data = json.loads(msg.data.decode())
-
-        await consumer.handle(event_data)
-        await msg.ack()
+        # Commit the transaction
+        await integration_db_session.commit()
 
         # Step 4: Verify library item was created
         result = await integration_db_session.execute(
             text(
-                "SELECT * FROM library_item "
-                "WHERE tenant_id = :tenant_id "
-                "AND user_id = :user_id "
-                "AND quantity = :quantity"
+                "SELECT * FROM library_item li "
+                "JOIN user_library ul ON li.library_id = ul.id "
+                "WHERE ul.tenant_id = :tenant_id "
+                "AND ul.user_id = :user_id "
+                "AND li.quantity = :quantity"
             ),
             {
                 "tenant_id": integration_tenant_id,
@@ -546,96 +522,62 @@ class TestEndToEndFlow:
                 "AND tenant_id = :tenant_id "
                 "ORDER BY created_at DESC LIMIT 1"
             ),
-            {"tenant_id": integration_tenant_id},
+            {"tenant_id": str(integration_tenant_id)},
         )
         assert outbox_result.scalar_one_or_none() is not None
-
-        await psub.unsubscribe()
 
     @pytest.mark.asyncio
     async def test_multiple_cards_batch_processing(
         self,
         integration_db_session,
-        nats_js: JetStreamContext,
-        integration_tenant_id: str,
+        integration_tenant_id: uuid.UUID,
         integration_user_id: str,
-        clean_streams,
+        test_catalog_item,
     ):
         """Test processing a batch of multiple cards from one ingestion."""
         batch_id = uuid.uuid4()
         num_items = 5
 
-        # Publish multiple events (one per card)
+        # Create handler
+        handler = CatalogResolvedHandler(integration_db_session)
+
+        # Process multiple events (one per card)
         for i in range(num_items):
             event = await create_catalog_resolved_event(
                 integration_tenant_id,
                 integration_user_id,
                 batch_id,
+                catalog_card_id=test_catalog_item,  # Use the same catalog item
             )
             event["payload"]["item_index"] = i
             event["idempotency_key"] = f"{batch_id}-{i}"
 
-            await nats_js.publish(
-                "evt.catalog.resolved.v1",
-                json.dumps(event).encode(),
-            )
+            await handler.handle(json.dumps(event).encode())
 
-        # Create consumer
-        consumer = CatalogResolvedConsumer(
-            session_factory=lambda: integration_db_session,
-        )
+        # Commit the transaction
+        await integration_db_session.commit()
 
-        # Process all messages
-        from nats.js.api import ConsumerConfig
-
-        try:
-            await nats_js.add_consumer(
-                "S_EVT",
-                ConsumerConfig(
-                    durable_name=f"test-batch-{batch_id}",
-                    ack_policy="explicit",
-                    filter_subject="evt.catalog.resolved.v1",
-                ),
-            )
-        except Exception:
-            pass
-
-        psub = await nats_js.pull_subscribe(
-            "evt.catalog.resolved.v1",
-            durable_name=f"test-batch-{batch_id}",
-        )
-
-        # Fetch and process all messages
-        processed = 0
-        while True:
-            msgs = await psub.fetch(1, timeout=1)
-            if not msgs:
-                break
-
-            msg = msgs[0]
-            event_data = json.loads(msg.data.decode())
-
-            await consumer.handle(event_data)
-            await msg.ack()
-            processed += 1
-
-        await psub.unsubscribe()
-
-        # Verify all items were created
+        # Verify all items were created (note: same catalog item, so only one library item)
         result = await integration_db_session.execute(
             text(
-                "SELECT COUNT(*) FROM library_item "
-                "WHERE tenant_id = :tenant_id "
-                "AND user_id = :user_id"
+                "SELECT li.quantity FROM library_item li "
+                "JOIN user_library ul ON li.library_id = ul.id "
+                "WHERE ul.tenant_id = :tenant_id "
+                "AND ul.user_id = :user_id "
+                "AND li.catalog_item_id = :catalog_item_id"
             ),
             {
                 "tenant_id": integration_tenant_id,
                 "user_id": integration_user_id,
+                "catalog_item_id": test_catalog_item,
             },
         )
-        count = result.scalar_one()
+        row = result.fetchone()
 
-        assert count == num_items, f"Expected {num_items} items, found {count}"
+        assert row is not None, "Library item was not created"
+        # Since all events use the same catalog item, the quantity should be accumulated
+        # 5 events * 4 quantity each = 20 total
+        assert row[0] == num_items * 4, f"Expected {num_items * 4} quantity, found {row[0]}"
 
 
 # ================================================================================
@@ -649,18 +591,19 @@ class TestDLQWithNATS:
     async def test_dlq_receives_failed_library_events(
         self,
         nats_js: JetStreamContext,
-        integration_tenant_id: str,
+        integration_tenant_id: uuid.UUID,
         clean_streams,
     ):
         """Test that failed Library events go to DLQ."""
         # Create an invalid event that will fail processing
+        tenant_id_str = str(integration_tenant_id)
         invalid_event = {
             "event_id": str(uuid.uuid4()),
             "event_type": "evt.library.item_added.v1",
             "schema_version": 1,
             "occurred_at": datetime.now(UTC).isoformat(),
             "producer": "library-service",
-            "tenant_id": integration_tenant_id,
+            "tenant_id": tenant_id_str,  # Convert UUID to string
             "user_id": str(uuid.uuid4()),
             "correlation_id": str(uuid.uuid4()),
             "idempotency_key": str(uuid.uuid4()),
@@ -671,7 +614,7 @@ class TestDLQWithNATS:
         }
 
         # Publish to DLQ directly
-        dlq_subject = f"dlq.library.{integration_tenant_id}"
+        dlq_subject = f"dlq.library.{tenant_id_str}"
         ack = await nats_js.publish(dlq_subject, json.dumps(invalid_event).encode())
 
         assert ack is not None

@@ -6,10 +6,12 @@ from library_service.db.models import (
     LibraryLocation,
     OutboxEvent,
     ProcessedEvent,
+    Tenant,
     UserLibrary,
 )
 
 __all__ = [
+    "Tenant",
     "UserLibrary",
     "LibraryLocation",
     "LibraryItem",

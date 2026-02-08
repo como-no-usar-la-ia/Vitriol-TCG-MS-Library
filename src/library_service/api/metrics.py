@@ -21,6 +21,7 @@ __all__ = [
     "metrics_endpoint",
     "ConsumerMetrics",
     "get_metrics_registry",
+    "MetricsRegistry",
 ]
 
 
@@ -95,6 +96,18 @@ class _MetricsRegistry:
         """
         return self._consumer_metrics.get(consumer_name)
 
+    def reset_metrics(self) -> None:
+        """Reset all metrics (primarily for testing)."""
+        self._consumer_metrics.clear()
+
+    def get_all_metrics(self) -> dict[str, ConsumerMetrics]:
+        """Get all consumer metrics.
+
+        Returns:
+            Dictionary mapping consumer name to metrics
+        """
+        return self._consumer_metrics.copy()
+
 
 def get_metrics_registry() -> _MetricsRegistry:
     """Get the metrics registry instance.
@@ -103,4 +116,8 @@ def get_metrics_registry() -> _MetricsRegistry:
         MetricsRegistry singleton instance
     """
     return _MetricsRegistry.get_instance()
+
+
+# Alias for backward compatibility with tests
+MetricsRegistry = _MetricsRegistry
 

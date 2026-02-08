@@ -17,7 +17,7 @@ class NatsService(BaseNatsService):
     Connection behavior:
     - Automatic reconnection with exponential backoff
     - Infinite retries by default (max_reconnect_attempts=-1)
-    - Reconnect delay: 2 seconds between attempts
+    - Reconnect delay: from NATS_RECONNECT_WAIT_SECONDS env var (default: 2 seconds)
     - Connection name: Auto-generated using get_nats_client_id()
 
     Graceful shutdown:
@@ -40,6 +40,7 @@ class NatsService(BaseNatsService):
             nats_client_id=settings.nats_client_id,
             service_name="library",
             max_reconnect_attempts=max_reconnect_attempts or self.MAX_RECONNECT_ATTEMPTS,
+            reconnect_wait_seconds=settings.nats_reconnect_wait_seconds,
         )
 
 

@@ -26,6 +26,7 @@ class OutboxRelay:
         batch_size: int | None = None,
         poll_interval: float | None = None,
         poison_interval: int = 60,
+        max_retry_count: int | None = None,
     ) -> None:
         """Initialize outbox relay.
 
@@ -35,12 +36,14 @@ class OutboxRelay:
             batch_size: Max events to fetch per poll (from settings)
             poll_interval: Seconds to wait between polls when no events (from settings)
             poison_interval: Number of poll cycles between moving poison messages (0 = disabled)
+            max_retry_count: Maximum retry count before poison (from settings, default: 5)
         """
         self._js = js
         self._session_factory = session_factory
         settings = get_settings()
         self._batch_size = batch_size or settings.outbox_relay_batch_size
         self._poll_interval = poll_interval or settings.outbox_relay_interval_seconds
+        self._max_retry_count = max_retry_count or settings.outbox_max_retry_count
         self._poison_interval = poison_interval
         self._running = False
         self._poll_count = 0
@@ -108,7 +111,7 @@ class OutboxRelay:
             Number of events published
         """
         repo = OutboxRepository(session)
-        events = await repo.get_unpublished(limit=self._batch_size)
+        events = await repo.get_unpublished(limit=self._batch_size, max_retry_count=self._max_retry_count)
 
         if not events:
             return 0
@@ -148,14 +151,17 @@ class OutboxRelay:
         return published
 
     async def _move_poison_messages(self) -> None:
-        """Move poison messages (retry_count >= 5) to outbox_poison table.
+        """Move poison messages to outbox_poison table.
+
+        Messages with retry_count >= max_retry_count are considered poison.
 
         This should be called periodically to clean up failed events.
         """
+        settings = get_settings()
         try:
             async with self._session_factory()() as session:
                 repo = OutboxRepository(session)
-                moved = await repo.move_to_poison(limit=100)
+                moved = await repo.move_to_poison(limit=settings.dlq_poison_message_limit)
                 if moved > 0:
                     logger.warning(f"Moved {moved} poison messages to outbox_poison_unified table")
         except Exception as e:

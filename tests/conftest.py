@@ -1,6 +1,7 @@
 """Pytest configuration and fixtures for Library Service tests."""
 
 import asyncio
+import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
@@ -38,7 +39,11 @@ catalog_required = pytest.mark.skipif(
 )
 
 # Test database URL
-TEST_DATABASE_URL = "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test"
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL",
+    "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test"
+)
+TEST_NATS_URL = os.environ.get("TEST_NATS_URL", "__REDACTADO_NATS_USER_PASS__//localhost:4222")
 
 
 @pytest.fixture(scope="session")
@@ -54,7 +59,7 @@ def test_settings() -> Settings:
     """Get test settings."""
     return Settings(
         database_url=TEST_DATABASE_URL,
-        nats_url="__REDACTADO_NATS_USER_PASS__//localhost:4222",
+        nats_url=TEST_NATS_URL,
         nats_client_id="test-library-service",
         api_host="127.0.0.1",
         api_port=8002,

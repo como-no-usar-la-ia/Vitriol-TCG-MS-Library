@@ -92,9 +92,15 @@ class CatalogResolvedHandler:
         except (ValueError, AttributeError):
             batch_id = None
 
-        # Generate catalog_item_id from catalog_card_id
+        # Use the catalog_card_id directly as the catalog_item_id
+        # Catalog Service sends the actual database UUID (UUID v4 from Scryfall)
         catalog_card_id = card_data.get("catalog_card_id", "")
-        catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, catalog_card_id)
+        try:
+            catalog_item_id = uuid.UUID(catalog_card_id)
+        except (ValueError, AttributeError):
+            # Fallback: generate UUID v5 if catalog_card_id is not a valid UUID
+            logger.warning(f"Invalid catalog_card_id: {catalog_card_id}, generating UUID v5")
+            catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, catalog_card_id)
 
         # Upsert item in library
         item, was_created = await self._library_repo.upsert_item(

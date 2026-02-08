@@ -5,17 +5,15 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
-# Fixed test tenant UUID (matches ensure_test_tenant fixture)
-TEST_TENANT_ID = str(uuid.UUID("00000000-0000-0000-0000-000000000001"))
 
 
 @pytest.mark.asyncio
-async def test_list_empty_library(http_client: AsyncClient) -> None:
+async def test_list_empty_library(http_client: AsyncClient, ensure_test_tenant) -> None:
     """Test listing an empty library."""
     response = await http_client.get(
         "/library",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -28,15 +26,14 @@ async def test_list_empty_library(http_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_library_with_items(http_client: AsyncClient, db_session) -> None:
+async def test_list_library_with_items(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test listing library with items."""
     from library_service.db.models import UserLibrary, LibraryItem
     from sqlalchemy import text
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -55,7 +52,7 @@ async def test_list_library_with_items(http_client: AsyncClient, db_session) -> 
     response = await http_client.get(
         "/library",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -67,7 +64,7 @@ async def test_list_library_with_items(http_client: AsyncClient, db_session) -> 
 
 
 @pytest.mark.asyncio
-async def test_create_item(http_client: AsyncClient) -> None:
+async def test_create_item(http_client: AsyncClient, ensure_test_tenant) -> None:
     """Test creating a new library item via API."""
     response = await http_client.post(
         "/library/items",
@@ -79,7 +76,7 @@ async def test_create_item(http_client: AsyncClient) -> None:
             "is_foil": False,
         },
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -93,7 +90,7 @@ async def test_create_item(http_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_item_invalid_quantity(http_client: AsyncClient) -> None:
+async def test_create_item_invalid_quantity(http_client: AsyncClient, ensure_test_tenant) -> None:
     """Test creating item with invalid quantity."""
     response = await http_client.post(
         "/library/items",
@@ -102,7 +99,7 @@ async def test_create_item_invalid_quantity(http_client: AsyncClient) -> None:
             "quantity": -1,  # Invalid
         },
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -111,14 +108,13 @@ async def test_create_item_invalid_quantity(http_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_item(http_client: AsyncClient, db_session) -> None:
+async def test_get_item(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test getting a specific item."""
     from library_service.db.models import UserLibrary, LibraryItem
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -137,7 +133,7 @@ async def test_get_item(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         f"/library/items/{item.id}",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -149,14 +145,14 @@ async def test_get_item(http_client: AsyncClient, db_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_item_not_found(http_client: AsyncClient) -> None:
+async def test_get_item_not_found(http_client: AsyncClient, ensure_test_tenant) -> None:
     """Test getting a non-existent item."""
     fake_id = uuid.uuid4()
 
     response = await http_client.get(
         f"/library/items/{fake_id}",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -165,14 +161,13 @@ async def test_get_item_not_found(http_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_update_item(http_client: AsyncClient, db_session) -> None:
+async def test_update_item(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test updating an item."""
     from library_service.db.models import UserLibrary, LibraryItem
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -194,7 +189,7 @@ async def test_update_item(http_client: AsyncClient, db_session) -> None:
             "quantity": 10,
         },
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -205,14 +200,13 @@ async def test_update_item(http_client: AsyncClient, db_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_item(http_client: AsyncClient, db_session) -> None:
+async def test_delete_item(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test deleting an item."""
     from library_service.db.models import UserLibrary, LibraryItem
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -231,7 +225,7 @@ async def test_delete_item(http_client: AsyncClient, db_session) -> None:
     response = await http_client.delete(
         f"/library/items/{item.id}",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -242,7 +236,7 @@ async def test_delete_item(http_client: AsyncClient, db_session) -> None:
     get_response = await http_client.get(
         f"/library/items/{item.id}",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -250,14 +244,13 @@ async def test_delete_item(http_client: AsyncClient, db_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_library_stats(http_client: AsyncClient, db_session) -> None:
+async def test_get_library_stats(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test getting library statistics."""
     from library_service.db.models import UserLibrary, LibraryItem
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -283,7 +276,7 @@ async def test_get_library_stats(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library/stats",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -296,16 +289,15 @@ async def test_get_library_stats(http_client: AsyncClient, db_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_items(http_client: AsyncClient, db_session) -> None:
+async def test_search_items(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test searching items by name."""
     from library_service.db.models import UserLibrary, LibraryItem
     from catalog_service.db.models import CatalogItem, Game
     from sqlalchemy import text
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -352,7 +344,7 @@ async def test_search_items(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?search=Bolt",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -364,14 +356,13 @@ async def test_search_items(http_client: AsyncClient, db_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_filter_by_foil(http_client: AsyncClient, db_session) -> None:
+async def test_filter_by_foil(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering items by foil status."""
     from library_service.db.models import UserLibrary, LibraryItem
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -398,7 +389,7 @@ async def test_filter_by_foil(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?is_foil=true",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -421,14 +412,13 @@ async def test_health_check(http_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pagination(http_client: AsyncClient, db_session) -> None:
+async def test_pagination(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test pagination of library items."""
     from library_service.db.models import UserLibrary, LibraryItem
 
-    # Create library with UUID tenant_id
-    tenant_id = uuid.UUID(TEST_TENANT_ID)
+    # Create library using test tenant
     library = UserLibrary(
-        tenant_id=tenant_id,
+        tenant_id=ensure_test_tenant,
         user_id="test-user",
     )
     db_session.add(library)
@@ -451,7 +441,7 @@ async def test_pagination(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?page=1&limit=10",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )
@@ -467,7 +457,7 @@ async def test_pagination(http_client: AsyncClient, db_session) -> None:
     response = await http_client.get(
         "/library?page=2&limit=10",
         headers={
-            "X-Tenant-ID": TEST_TENANT_ID,
+            "X-Tenant-ID": str(ensure_test_tenant),
             "X-User-ID": "test-user",
         },
     )

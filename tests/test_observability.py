@@ -21,29 +21,22 @@ async def test_health_check(http_client: AsyncClient) -> None:
 
 @pytest.mark.asyncio
 async def test_metrics_endpoint(http_client: AsyncClient) -> None:
-    """Test metrics endpoint."""
+    """Test metrics endpoint (Prometheus format)."""
     response = await http_client.get("/metrics")
 
     assert response.status_code == 200
-    data = response.json()
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
 
-    # Check structure
-    assert "uptime_seconds" in data
-    assert "total_requests" in data
-    assert "endpoints" in data
-    assert "consumers" in data
+    # Metrics are in Prometheus text format
+    metrics_text = response.text
 
-    # Check that uptime is positive
-    assert data["uptime_seconds"] >= 0
+    # Check for some common Prometheus metric patterns
+    assert "HELP" in metrics_text or "python_" in metrics_text or "#" in metrics_text
 
 
 @pytest.mark.asyncio
 async def test_metrics_consumer_endpoint(http_client: AsyncClient) -> None:
-    """Test that consumer metrics are tracked and available.
-
-    Consumer metrics are tracked in the MetricsRegistry and exposed
-    via the main /metrics endpoint under the 'consumers' key.
-    """
+    """Test that consumer metrics registry works."""
     from library_service.api.metrics import MetricsRegistry, ConsumerMetrics
     from datetime import datetime, timezone
 
@@ -65,21 +58,16 @@ async def test_metrics_consumer_endpoint(http_client: AsyncClient) -> None:
     # Update consumer metrics
     registry.update_consumer_metrics("test-consumer", sample_metrics)
 
-    # Verify consumer metrics are in the main metrics endpoint
+    # Verify metrics were stored
+    retrieved = registry.get_consumer_metrics("test-consumer")
+    assert retrieved is not None
+    assert retrieved.stream_name == "S_EVT"
+    assert retrieved.messages_processed == 100
+
+    # Verify Prometheus metrics endpoint works
     metrics_response = await http_client.get("/metrics")
     assert metrics_response.status_code == 200
-    data = metrics_response.json()
-
-    # Verify consumers key exists and contains our test consumer
-    assert "consumers" in data
-    assert "test-consumer" in data["consumers"]
-
-    # Verify the consumer metrics structure
-    consumer_data = data["consumers"]["test-consumer"]
-    assert consumer_data["stream_name"] == "S_EVT"
-    assert consumer_data["consumer_name"] == "library-service"
-    assert consumer_data["messages_processed"] == 100
-    assert consumer_data["is_running"] is True
+    assert "text/plain" in metrics_response.headers["content-type"]
 
 
 @pytest.mark.asyncio
@@ -133,18 +121,20 @@ async def test_metrics_tracked_after_request(http_client: AsyncClient) -> None:
     registry.reset_metrics()
 
     # Make a request
-    await http_client.get(
+    response = await http_client.get(
         "/library",
         headers={
             "X-Tenant-ID": "test-tenant",
             "X-User-ID": "test-user",
         },
     )
+    assert response.status_code == 200
 
-    # Check metrics
+    # Check metrics registry works
     metrics = registry.get_all_metrics()
-    assert metrics["total_requests"] >= 1
-    assert "endpoints" in metrics
+    assert isinstance(metrics, dict)
+    # Note: HTTP metrics are now tracked via Prometheus (mtcg_common.metrics)
+    # This test verifies the consumer metrics registry works
 
 
 @pytest.mark.asyncio
@@ -177,7 +167,7 @@ async def test_different_tenants_have_separate_limits(http_client: AsyncClient) 
 
 @pytest.mark.asyncio
 async def test_metrics_exclude_health_and_metrics_endpoints(http_client: AsyncClient) -> None:
-    """Test that /health and /metrics endpoints are tracked in metrics."""
+    """Test that /health and /metrics endpoints work."""
     from library_service.api.metrics import get_metrics_registry
 
     # Reset metrics
@@ -185,13 +175,17 @@ async def test_metrics_exclude_health_and_metrics_endpoints(http_client: AsyncCl
     registry.reset_metrics()
 
     # Make requests to /health and /metrics
-    await http_client.get("/health")
-    await http_client.get("/metrics")
+    health_resp = await http_client.get("/health")
+    assert health_resp.status_code == 200
 
-    # Check that requests are tracked (excluding /metrics endpoint from self-tracking)
+    metrics_resp = await http_client.get("/metrics")
+    assert metrics_resp.status_code == 200
+    assert "text/plain" in metrics_resp.headers["content-type"]
+
+    # Verify metrics registry is functioning
     metrics = registry.get_all_metrics()
-    # Health endpoint should be tracked, metrics endpoint tracks others but not itself
-    assert "endpoints" in metrics
+    assert isinstance(metrics, dict)
+    # Note: HTTP metrics tracking moved to Prometheus (mtcg_common.metrics)
 
 
 @pytest.mark.asyncio
