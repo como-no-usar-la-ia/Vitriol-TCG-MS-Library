@@ -11,13 +11,14 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     func,
     text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID as PG_UUID, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -25,6 +26,71 @@ class Base(DeclarativeBase):
     """Base class for all models."""
 
     pass
+
+
+class CatalogItem(Base):
+    """Catalog item table - owned by Catalog Service (read-only for Library Service).
+
+    Used for joins to get card information.
+    """
+
+    __tablename__ = "catalog_item"
+
+    # Primary key
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+
+    # Game and set
+    game_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
+    set_code: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    set_name: Mapped[str | None] = mapped_column(String(300), nullable=True, index=True)
+    collector_number: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    # Card identity
+    canonical_name: Mapped[str] = mapped_column(String(300), nullable=False, index=True)
+
+    # Card details
+    rarity: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    type_line: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    oracle_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Mana
+    mana_cost: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cmc: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
+
+    # Attributes (JSONB with power, toughness, loyalty, etc.)
+    attributes: Mapped[dict] = mapped_column(JSONB, nullable=False, default=lambda: {})
+
+    # Images
+    image_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_uri_small: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Release info
+    released_at: Mapped[datetime.date | None] = mapped_column(Date, nullable=True)
+
+    # Prices (stored as integers in cents/eurocents)
+    price_usd: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    price_usd_foil: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    price_eur: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+
+    # Flags
+    is_reprint: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_digital: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # Timestamps
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return f"<CatalogItem(id={self.id}, name={self.canonical_name})>"
 
 
 class CardCondition(StrEnum):

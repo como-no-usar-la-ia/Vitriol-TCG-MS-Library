@@ -32,6 +32,8 @@ class LibraryItemResponse(BaseModel):
 
     id: uuid.UUID
     catalog_item_id: uuid.UUID
+    catalog_card_id: str  # Same as catalog_item_id but as string for BFF compatibility
+    card_name: str  # Card name from catalog_item join
     quantity: int
     condition: str
     condition_enum: str
@@ -242,9 +244,19 @@ async def create_item(
 
     logger.info(f"Created item {item.id} via API: {request.catalog_card_id}")
 
+    # Fetch card name from catalog_item
+    from library_service.db.models import CatalogItem
+    from sqlalchemy import select
+
+    card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == catalog_item_id)
+    card_result = await session.execute(card_stmt)
+    card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
     return LibraryItemResponse(
         id=item.id,
         catalog_item_id=item.catalog_item_id,
+        catalog_card_id=str(item.catalog_item_id),
+        card_name=card_name,
         quantity=item.quantity,
         condition=item.condition or "",
         condition_enum=item.condition_enum if item.condition_enum else "near_mint",
@@ -285,9 +297,19 @@ async def get_item(
             detail="Item does not belong to this library",
         )
 
+    # Fetch card name from catalog_item
+    from library_service.db.models import CatalogItem
+    from sqlalchemy import select
+
+    card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == item.catalog_item_id)
+    card_result = await session.execute(card_stmt)
+    card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
     return LibraryItemResponse(
         id=item.id,
         catalog_item_id=item.catalog_item_id,
+        catalog_card_id=str(item.catalog_item_id),
+        card_name=card_name,
         quantity=item.quantity,
         condition=item.condition or "",
         condition_enum=item.condition_enum if item.condition_enum else "near_mint",
@@ -346,9 +368,19 @@ async def update_item(
 
     if not delta:
         # No changes - return current item
+        # Fetch card name from catalog_item
+        from library_service.db.models import CatalogItem
+        from sqlalchemy import select
+
+        card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == item.catalog_item_id)
+        card_result = await session.execute(card_stmt)
+        card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
         return LibraryItemResponse(
             id=item.id,
             catalog_item_id=item.catalog_item_id,
+            catalog_card_id=str(item.catalog_item_id),
+            card_name=card_name,
             quantity=item.quantity,
             condition=item.condition or "",
             condition_enum=item.condition_enum.value if item.condition_enum else "near_mint",
@@ -382,9 +414,19 @@ async def update_item(
 
     logger.info(f"Updated item {item.id} via API: {delta}")
 
+    # Fetch card name from catalog_item
+    from library_service.db.models import CatalogItem
+    from sqlalchemy import select
+
+    card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == updated.catalog_item_id)
+    card_result = await session.execute(card_stmt)
+    card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
     return LibraryItemResponse(
         id=updated.id,
         catalog_item_id=updated.catalog_item_id,
+        catalog_card_id=str(updated.catalog_item_id),
+        card_name=card_name,
         quantity=updated.quantity,
         condition=updated.condition or "",
         condition_enum=updated.condition_enum if updated.condition_enum else "near_mint",
