@@ -169,6 +169,7 @@ class LibraryRepository:
         min_price: float | None = None,
         max_price: float | None = None,
         catalog_item_id: str | None = None,
+        location_id: uuid.UUID | None = None,
     ) -> tuple[list[LibraryItem], int]:
         """Get items from library with pagination and filtering.
 
@@ -184,6 +185,7 @@ class LibraryRepository:
             min_price: Filter by minimum USD price
             max_price: Filter by maximum USD price
             catalog_item_id: Filter by specific catalog item ID (exact match)
+            location_id: Filter by location UUID (exact match)
 
         Returns:
             Tuple of (items list, total count)
@@ -244,6 +246,8 @@ class LibraryRepository:
 
         if catalog_item_id:
             conditions.append(LibraryItem.catalog_item_id == uuid.UUID(catalog_item_id))
+        if location_id:
+            conditions.append(LibraryItem.location_id == location_id)
 
         if conditions:
             query = query.where(and_(*conditions))

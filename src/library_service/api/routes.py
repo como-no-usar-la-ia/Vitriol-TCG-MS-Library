@@ -41,6 +41,8 @@ class LibraryItemResponse(BaseModel):
     is_foil: bool
     tags: list[str]
     notes: str | None
+    location_id: uuid.UUID | None = None  # Location ID
+    location_name: str | None = None  # Location name from join
     created_at: str
     updated_at: str
 
@@ -79,6 +81,7 @@ class CreateItemRequest(BaseModel):
     condition: CardCondition = Field(default=CardCondition.NEAR_MINT, description="Card condition")
     language: str = Field(default="en", description="Card language")
     is_foil: bool = Field(default=False, description="Foil status")
+    location_id: uuid.UUID | None = Field(None, description="Location UUID (optional)")
 
 
 class UpdateItemRequest(BaseModel):
@@ -88,6 +91,7 @@ class UpdateItemRequest(BaseModel):
     condition: CardCondition | None = Field(None, description="New condition")
     language: str | None = Field(None, description="New language")
     is_foil: bool | None = Field(None, description="New foil status")
+    location_id: uuid.UUID | None = Field(None, description="New location ID (null to unlocate)")
 
 
 class LibraryStatsResponse(BaseModel):
@@ -114,6 +118,7 @@ async def list_library(
     min_price: float | None = Query(None, ge=0, description="Filter by minimum USD price"),
     max_price: float | None = Query(None, ge=0, description="Filter by maximum USD price"),
     catalog_card_id: str | None = Query(None, description="Filter by catalog card ID (exact match)"),
+    location_id: uuid.UUID | None = Query(None, description="Filter by location UUID"),
 ) -> LibraryListResponse:
     """List items in the user's library.
 
@@ -152,13 +157,42 @@ async def list_library(
         min_price=min_price,
         max_price=max_price,
         catalog_item_id=catalog_card_id,
+        location_id=location_id,
     )
+
+    # Fetch card names from catalog_item in bulk
+    from library_service.db.models import CatalogItem, LibraryLocation
+    from sqlalchemy import select
+
+    # Collect all catalog_item_ids
+    catalog_ids = {item.catalog_item_id for item in items}
+
+    # Fetch all names in a single query
+    card_names: dict[uuid.UUID, str] = {}
+    if catalog_ids:
+        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name).where(
+            CatalogItem.id.in_(catalog_ids)
+        )
+        card_result = await session.execute(card_stmt)
+        card_names = {row[0]: row[1] for row in card_result}
+
+    # Collect all location_ids and fetch location names in bulk
+    location_ids = {item.location_id for item in items if item.location_id}
+    location_names: dict[uuid.UUID, str] = {}
+    if location_ids:
+        location_stmt = select(LibraryLocation.id, LibraryLocation.name).where(
+            LibraryLocation.id.in_(location_ids)
+        )
+        location_result = await session.execute(location_stmt)
+        location_names = {row[0]: row[1] for row in location_result}
 
     return LibraryListResponse(
         items=[
             LibraryItemResponse(
                 id=item.id,
                 catalog_item_id=item.catalog_item_id,
+                catalog_card_id=str(item.catalog_item_id),
+                card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
                 condition=item.condition or "",
                 condition_enum=item.condition_enum if item.condition_enum else "near_mint",
@@ -166,6 +200,8 @@ async def list_library(
                 is_foil=item.is_foil,
                 tags=item.tags or [],
                 notes=item.notes,
+                location_id=item.location_id,
+                location_name=location_names.get(item.location_id) if item.location_id else None,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
@@ -225,6 +261,7 @@ async def create_item(
         condition=request.condition.value,
         language=request.language,
         is_foil=request.is_foil,
+        location_id=request.location_id,
     )
 
     # Create audit entry
@@ -244,13 +281,20 @@ async def create_item(
 
     logger.info(f"Created item {item.id} via API: {request.catalog_card_id}")
 
-    # Fetch card name from catalog_item
-    from library_service.db.models import CatalogItem
+    # Fetch card name from catalog_item and location name
+    from library_service.db.models import CatalogItem, LibraryLocation
     from sqlalchemy import select
 
     card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == catalog_item_id)
     card_result = await session.execute(card_stmt)
     card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
+    # Fetch location name if location_id is set
+    location_name = None
+    if item.location_id:
+        location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == item.location_id)
+        location_result = await session.execute(location_stmt)
+        location_name = location_result.scalar_one_or_none()
 
     return LibraryItemResponse(
         id=item.id,
@@ -264,6 +308,8 @@ async def create_item(
         is_foil=item.is_foil,
         tags=item.tags or [],
         notes=item.notes,
+        location_id=item.location_id,
+        location_name=location_name,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -297,13 +343,20 @@ async def get_item(
             detail="Item does not belong to this library",
         )
 
-    # Fetch card name from catalog_item
-    from library_service.db.models import CatalogItem
+    # Fetch card name from catalog_item and location name
+    from library_service.db.models import CatalogItem, LibraryLocation
     from sqlalchemy import select
 
     card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == item.catalog_item_id)
     card_result = await session.execute(card_stmt)
     card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
+    # Fetch location name if location_id is set
+    location_name = None
+    if item.location_id:
+        location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == item.location_id)
+        location_result = await session.execute(location_stmt)
+        location_name = location_result.scalar_one_or_none()
 
     return LibraryItemResponse(
         id=item.id,
@@ -317,11 +370,14 @@ async def get_item(
         is_foil=item.is_foil,
         tags=item.tags or [],
         notes=item.notes,
+        location_id=item.location_id,
+        location_name=location_name,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
 
 
+@router.put("/items/{item_id}", response_model=LibraryItemResponse)
 @router.patch("/items/{item_id}", response_model=LibraryItemResponse)
 async def update_item(
     item_id: uuid.UUID,
@@ -366,15 +422,25 @@ async def update_item(
     if request.is_foil is not None and request.is_foil != item.is_foil:
         delta["is_foil"] = {"old": item.is_foil, "new": request.is_foil}
 
+    if request.location_id != item.location_id:
+        delta["location_id"] = {"old": str(item.location_id) if item.location_id else None, "new": str(request.location_id) if request.location_id else None}
+
     if not delta:
         # No changes - return current item
-        # Fetch card name from catalog_item
-        from library_service.db.models import CatalogItem
+        # Fetch card name from catalog_item and location name
+        from library_service.db.models import CatalogItem, LibraryLocation
         from sqlalchemy import select
 
         card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == item.catalog_item_id)
         card_result = await session.execute(card_stmt)
         card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
+        # Fetch location name if location_id is set
+        location_name = None
+        if item.location_id:
+            location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == item.location_id)
+            location_result = await session.execute(location_stmt)
+            location_name = location_result.scalar_one_or_none()
 
         return LibraryItemResponse(
             id=item.id,
@@ -388,6 +454,8 @@ async def update_item(
             is_foil=item.is_foil,
             tags=item.tags or [],
             notes=item.notes,
+            location_id=item.location_id,
+            location_name=location_name,
             created_at=item.created_at.isoformat() if item.created_at else "",
             updated_at=item.updated_at.isoformat() if item.updated_at else "",
         )
@@ -399,6 +467,7 @@ async def update_item(
         condition=request.condition.value if request.condition else None,
         language=request.language,
         is_foil=request.is_foil,
+        location_id=request.location_id,
     )
 
     # Create audit entry
@@ -414,13 +483,20 @@ async def update_item(
 
     logger.info(f"Updated item {item.id} via API: {delta}")
 
-    # Fetch card name from catalog_item
-    from library_service.db.models import CatalogItem
+    # Fetch card name from catalog_item and location name
+    from library_service.db.models import CatalogItem, LibraryLocation
     from sqlalchemy import select
 
     card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == updated.catalog_item_id)
     card_result = await session.execute(card_stmt)
     card_name = card_result.scalar_one_or_none() or "Unknown Card"
+
+    # Fetch location name if location_id is set
+    location_name = None
+    if updated.location_id:
+        location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == updated.location_id)
+        location_result = await session.execute(location_stmt)
+        location_name = location_result.scalar_one_or_none()
 
     return LibraryItemResponse(
         id=updated.id,
@@ -434,6 +510,8 @@ async def update_item(
         is_foil=updated.is_foil,
         tags=updated.tags or [],
         notes=updated.notes,
+        location_id=updated.location_id,
+        location_name=location_name,
         created_at=updated.created_at.isoformat() if updated.created_at else "",
         updated_at=updated.updated_at.isoformat() if updated.updated_at else "",
     )
@@ -730,11 +808,39 @@ async def get_location_items(
         max_price=max_price,
     )
 
+    # Fetch card names from catalog_item in bulk
+    from library_service.db.models import CatalogItem, LibraryLocation
+    from sqlalchemy import select
+
+    # Collect all catalog_item_ids
+    catalog_ids = {item.catalog_item_id for item in items}
+
+    # Fetch all names in a single query
+    card_names: dict[uuid.UUID, str] = {}
+    if catalog_ids:
+        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name).where(
+            CatalogItem.id.in_(catalog_ids)
+        )
+        card_result = await session.execute(card_stmt)
+        card_names = {row[0]: row[1] for row in card_result}
+
+    # Collect all location_ids and fetch location names in bulk
+    loc_ids = {item.location_id for item in items if item.location_id}
+    loc_names: dict[uuid.UUID, str] = {}
+    if loc_ids:
+        loc_stmt = select(LibraryLocation.id, LibraryLocation.name).where(
+            LibraryLocation.id.in_(loc_ids)
+        )
+        loc_result = await session.execute(loc_stmt)
+        loc_names = {row[0]: row[1] for row in loc_result}
+
     return LibraryListResponse(
         items=[
             LibraryItemResponse(
                 id=item.id,
                 catalog_item_id=item.catalog_item_id,
+                catalog_card_id=str(item.catalog_item_id),
+                card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
                 condition=item.condition or "",
                 condition_enum=item.condition_enum if item.condition_enum else "near_mint",
@@ -742,6 +848,8 @@ async def get_location_items(
                 is_foil=item.is_foil,
                 tags=item.tags or [],
                 notes=item.notes,
+                location_id=item.location_id,
+                location_name=loc_names.get(item.location_id) if item.location_id else None,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
