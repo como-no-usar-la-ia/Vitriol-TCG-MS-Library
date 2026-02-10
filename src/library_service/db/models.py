@@ -2,7 +2,7 @@
 
 import datetime
 import uuid
-from enum import StrEnum
+from enum import IntEnum
 
 from sqlalchemy import (
     Boolean,
@@ -18,7 +18,7 @@ from sqlalchemy import (
     text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID as PG_UUID, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID as PG_UUID, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -93,23 +93,75 @@ class CatalogItem(Base):
         return f"<CatalogItem(id={self.id}, name={self.canonical_name})>"
 
 
-class CardCondition(StrEnum):
-    """Card condition enum."""
+class CardCondition(IntEnum):
+    """Card condition enum - integer values for DB normalization."""
 
-    MINT = "mint"
-    NEAR_MINT = "near_mint"
-    LIGHTLY_PLAYED = "lightly_played"
-    MODERATELY_PLAYED = "moderately_played"
-    HEAVILY_PLAYED = "heavily_played"
-    DAMAGED = "damaged"
+    MINT = 0
+    NEAR_MINT = 1
+    LIGHTLY_PLAYED = 2
+    MODERATELY_PLAYED = 3
+    HEAVILY_PLAYED = 4
+    DAMAGED = 5
 
 
-class AuditAction(StrEnum):
-    """Audit action enum."""
+# CardCondition string conversion helpers
+_CARD_CONDITION_STR_TO_INT = {
+    "mint": 0,
+    "near_mint": 1,
+    "lightly_played": 2,
+    "moderately_played": 3,
+    "played": 3,  # Alias for moderately_played (API uses "played")
+    "heavily_played": 4,
+    "damaged": 5,
+}
 
-    ADDED = "added"
-    UPDATED = "updated"
-    REMOVED = "removed"
+# Explicit mapping for int -> string (use API names)
+_CARD_CONDITION_INT_TO_STR = {
+    0: "mint",
+    1: "near_mint",
+    2: "lightly_played",
+    3: "played",  # API uses "played" not "moderately_played"
+    4: "heavily_played",
+    5: "damaged",
+}
+
+
+def card_condition_from_string(value: str) -> int:
+    """Convert string value to integer enum value."""
+    return _CARD_CONDITION_STR_TO_INT.get(value.lower(), 1)  # Default to near_mint
+
+
+def card_condition_to_string(value: int) -> str:
+    """Convert integer enum value to string."""
+    return _CARD_CONDITION_INT_TO_STR.get(value, "near_mint")  # Default to near_mint
+
+
+class AuditAction(IntEnum):
+    """Audit action enum - integer values for DB normalization."""
+
+    ADDED = 0
+    UPDATED = 1
+    REMOVED = 2
+
+
+# AuditAction string conversion helpers
+_AUDIT_ACTION_STR_TO_INT = {
+    "added": 0,
+    "updated": 1,
+    "removed": 2,
+}
+
+_AUDIT_ACTION_INT_TO_STR = {v: k for k, v in _AUDIT_ACTION_STR_TO_INT.items()}
+
+
+def audit_action_from_string(value: str) -> int:
+    """Convert string value to integer enum value."""
+    return _AUDIT_ACTION_STR_TO_INT.get(value.lower(), 0)  # Default to added
+
+
+def audit_action_to_string(value: int) -> str:
+    """Convert integer enum value to string."""
+    return _AUDIT_ACTION_INT_TO_STR.get(value, "added")  # Default to added
 
 
 class Tenant(Base):
@@ -208,8 +260,8 @@ class LibraryItem(Base):
     __tablename__ = "library_item"
     __table_args__ = (
         UniqueConstraint(
-            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id",
-            name="library_item_library_id_catalog_item_id_condition_language__key",
+            "library_id", "catalog_item_id", "condition_enum", "language", "is_foil", "location_id",
+            name="library_item_library_id_catalog_item_id_condition_enum_language__key",
         ),
         CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
     )
@@ -228,24 +280,18 @@ class LibraryItem(Base):
 
     # Card properties
     quantity: Mapped[int] = mapped_column(default=1, nullable=False)
-    condition: Mapped[str] = mapped_column(
+
+    # Card condition - using ENUM column for normalization
+    # The condition VARCHAR column is kept for backwards compatibility during migration
+    condition: Mapped[str | None] = mapped_column(
         String(20),
-        default=CardCondition.NEAR_MINT.value,
-        nullable=True,  # Made nullable since condition_enum is the actual constraint
+        default="near_mint",
+        nullable=True,  # Deprecated: use condition_enum instead
     )
-    condition_enum: Mapped[CardCondition] = mapped_column(
-        ENUM(
-            CardCondition.MINT.value,
-            CardCondition.NEAR_MINT.value,
-            CardCondition.LIGHTLY_PLAYED.value,
-            CardCondition.MODERATELY_PLAYED.value,
-            CardCondition.HEAVILY_PLAYED.value,
-            CardCondition.DAMAGED.value,
-            name="card_condition",
-            create_type=False,
-        ),
-        default=CardCondition.NEAR_MINT.value,
+    condition_enum: Mapped[int] = mapped_column(
+        Integer,
         nullable=False,
+        default=CardCondition.NEAR_MINT.value,
     )
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     is_foil: Mapped[bool] = mapped_column(default=False, nullable=False)
@@ -289,14 +335,8 @@ class LibraryItemAudit(Base):
 
     # What changed
     action: Mapped[str] = mapped_column(String(20), nullable=False)
-    action_enum: Mapped[AuditAction] = mapped_column(
-        ENUM(
-            AuditAction.ADDED.value,
-            AuditAction.UPDATED.value,
-            AuditAction.REMOVED.value,
-            name="audit_action",
-            create_type=False,
-        ),
+    action_enum: Mapped[int] = mapped_column(
+        Integer,
         default=AuditAction.ADDED.value,
         nullable=False,
     )

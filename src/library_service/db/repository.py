@@ -10,13 +10,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from library_service.db.models import (
+    AuditAction,
+    CardCondition,
     LibraryItem,
     LibraryItemAudit,
     LibraryLocation,
     Tenant,
     UserLibrary,
 )
-from mtcg_events.types import CardCondition
+from library_service.db.models import (
+    audit_action_from_string,
+    audit_action_to_string,
+    card_condition_from_string,
+    card_condition_to_string,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +225,9 @@ class LibraryRepository:
                 # If no catalog available, skip search filter
                 pass
         if condition:
-            conditions.append(LibraryItem.condition == condition)
+            # Convert string condition to integer for condition_enum filter
+            condition_int = card_condition_from_string(condition)
+            conditions.append(LibraryItem.condition_enum == condition_int)
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
 
@@ -297,7 +306,7 @@ class LibraryRepository:
         Args:
             library_id: Library UUID
             catalog_item_id: Catalog item UUID
-            condition: Card condition
+            condition: Card condition (string)
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
@@ -305,10 +314,12 @@ class LibraryRepository:
         Returns:
             LibraryItem instance or None
         """
+        # Convert string condition to integer for comparison
+        condition_int = card_condition_from_string(condition)
         conditions = [
             LibraryItem.library_id == library_id,
             LibraryItem.catalog_item_id == catalog_item_id,
-            LibraryItem.condition == condition,
+            LibraryItem.condition_enum == condition_int,
             LibraryItem.language == language,
             LibraryItem.is_foil == is_foil,
         ]
@@ -328,7 +339,7 @@ class LibraryRepository:
         library_id: uuid.UUID,
         catalog_item_id: uuid.UUID,
         quantity: int,
-        condition: str = CardCondition.NEAR_MINT.value,
+        condition: str = "near_mint",
         language: str = "en",
         is_foil: bool = False,
         location_id: uuid.UUID | None = None,
@@ -378,14 +389,15 @@ class LibraryRepository:
             )
             return existing, False
         else:
-            # Create new item
+            # Create new item - convert string condition to integer for condition_enum
+            condition_int = card_condition_from_string(condition)
             item = LibraryItem(
                 library_id=library_id,
                 location_id=location_id,
                 catalog_item_id=catalog_item_id,
                 quantity=quantity,
                 condition=condition,
-                condition_enum=condition,
+                condition_enum=condition_int,
                 language=language,
                 is_foil=is_foil,
                 tags=tags or [],
@@ -764,7 +776,9 @@ class LibraryRepository:
                 # If no catalog available, skip search filter
                 pass
         if condition:
-            conditions.append(LibraryItem.condition == condition)
+            # Convert string condition to integer for condition_enum filter
+            condition_int = card_condition_from_string(condition)
+            conditions.append(LibraryItem.condition_enum == condition_int)
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
 

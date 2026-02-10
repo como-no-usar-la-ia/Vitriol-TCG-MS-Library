@@ -18,6 +18,7 @@ from library_service.api.schemas import (
     LocationStatsResponse,
     LocationUpdate,
 )
+from library_service.db.models import card_condition_to_string
 from library_service.db.repository import LibraryRepository
 from mtcg_events.types import CardCondition
 
@@ -195,7 +196,7 @@ async def list_library(
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
                 condition=item.condition or "",
-                condition_enum=item.condition_enum if item.condition_enum else "near_mint",
+                condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
                 language=item.language,
                 is_foil=item.is_foil,
                 tags=item.tags or [],
@@ -303,7 +304,7 @@ async def create_item(
         card_name=card_name,
         quantity=item.quantity,
         condition=item.condition or "",
-        condition_enum=item.condition_enum if item.condition_enum else "near_mint",
+        condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
         language=item.language,
         is_foil=item.is_foil,
         tags=item.tags or [],
@@ -365,7 +366,7 @@ async def get_item(
         card_name=card_name,
         quantity=item.quantity,
         condition=item.condition or "",
-        condition_enum=item.condition_enum if item.condition_enum else "near_mint",
+        condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
         language=item.language,
         is_foil=item.is_foil,
         tags=item.tags or [],
@@ -449,7 +450,7 @@ async def update_item(
             card_name=card_name,
             quantity=item.quantity,
             condition=item.condition or "",
-            condition_enum=item.condition_enum.value if item.condition_enum else "near_mint",
+            condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
             language=item.language,
             is_foil=item.is_foil,
             tags=item.tags or [],
@@ -505,7 +506,7 @@ async def update_item(
         card_name=card_name,
         quantity=updated.quantity,
         condition=updated.condition or "",
-        condition_enum=updated.condition_enum if updated.condition_enum else "near_mint",
+        condition_enum=card_condition_to_string(updated.condition_enum) if updated.condition_enum is not None else "near_mint",
         language=updated.language,
         is_foil=updated.is_foil,
         tags=updated.tags or [],
@@ -843,7 +844,7 @@ async def get_location_items(
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
                 condition=item.condition or "",
-                condition_enum=item.condition_enum if item.condition_enum else "near_mint",
+                condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
                 language=item.language,
                 is_foil=item.is_foil,
                 tags=item.tags or [],
