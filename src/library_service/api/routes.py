@@ -36,8 +36,7 @@ class LibraryItemResponse(BaseModel):
     catalog_card_id: str  # Same as catalog_item_id but as string for BFF compatibility
     card_name: str  # Card name from catalog_item join
     quantity: int
-    condition: str
-    condition_enum: str
+    condition: str  # Converted from integer enum to string for API compatibility
     language: str
     is_foil: bool
     tags: list[str]
@@ -195,8 +194,7 @@ async def list_library(
                 catalog_card_id=str(item.catalog_item_id),
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
-                condition=item.condition or "",
-                condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
+                condition=card_condition_to_string(item.condition),
                 language=item.language,
                 is_foil=item.is_foil,
                 tags=item.tags or [],
@@ -303,8 +301,7 @@ async def create_item(
         catalog_card_id=str(item.catalog_item_id),
         card_name=card_name,
         quantity=item.quantity,
-        condition=item.condition or "",
-        condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
+        condition=card_condition_to_string(item.condition),
         language=item.language,
         is_foil=item.is_foil,
         tags=item.tags or [],
@@ -365,8 +362,7 @@ async def get_item(
         catalog_card_id=str(item.catalog_item_id),
         card_name=card_name,
         quantity=item.quantity,
-        condition=item.condition or "",
-        condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
+        condition=card_condition_to_string(item.condition),
         language=item.language,
         is_foil=item.is_foil,
         tags=item.tags or [],
@@ -414,8 +410,8 @@ async def update_item(
     if request.quantity is not None and request.quantity != item.quantity:
         delta["quantity"] = {"old": item.quantity, "new": request.quantity}
 
-    if request.condition is not None and card_condition_from_string(request.condition.value) != item.condition_enum:
-        delta["condition"] = {"old": card_condition_to_string(item.condition_enum) if item.condition_enum is not None else None, "new": request.condition.value}
+    if request.condition is not None and card_condition_from_string(request.condition.value) != item.condition:
+        delta["condition"] = {"old": card_condition_to_string(item.condition), "new": request.condition.value}
 
     if request.language is not None and request.language != item.language:
         delta["language"] = {"old": item.language, "new": request.language}
@@ -449,8 +445,7 @@ async def update_item(
             catalog_card_id=str(item.catalog_item_id),
             card_name=card_name,
             quantity=item.quantity,
-            condition=item.condition or "",
-            condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
+            condition=card_condition_to_string(item.condition),
             language=item.language,
             is_foil=item.is_foil,
             tags=item.tags or [],
@@ -466,7 +461,6 @@ async def update_item(
         item_id,
         quantity=request.quantity,
         condition=request.condition.value if request.condition else None,
-        condition_enum=card_condition_from_string(request.condition.value) if request.condition else None,
         language=request.language,
         is_foil=request.is_foil,
         location_id=request.location_id,
@@ -506,8 +500,7 @@ async def update_item(
         catalog_card_id=str(updated.catalog_item_id),
         card_name=card_name,
         quantity=updated.quantity,
-        condition=updated.condition or "",
-        condition_enum=card_condition_to_string(updated.condition_enum) if updated.condition_enum is not None else "near_mint",
+        condition=card_condition_to_string(updated.condition),
         language=updated.language,
         is_foil=updated.is_foil,
         tags=updated.tags or [],
@@ -844,8 +837,7 @@ async def get_location_items(
                 catalog_card_id=str(item.catalog_item_id),
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
-                condition=item.condition or "",
-                condition_enum=card_condition_to_string(item.condition_enum) if item.condition_enum is not None else "near_mint",
+                condition=card_condition_to_string(item.condition),
                 language=item.language,
                 is_foil=item.is_foil,
                 tags=item.tags or [],
