@@ -6,7 +6,7 @@ import uuid
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library_service.db.models import LibraryItem
+from library_service.db.models import AuditAction, LibraryItem
 from library_service.db.repository import LibraryRepository
 from library_service.nats.handlers import CatalogResolvedHandler, CONSUMER_NAME
 
@@ -100,8 +100,8 @@ async def test_handle_creates_audit_entry(
     expected_card_name = sample_catalog_resolved_event["payload"]["card"]["name"]
     assert audit_log[0].delta["card_name"] == expected_card_name
 
-    # Verify action is a valid audit action string
-    assert audit_log[0].action in {"added", "updated"}
+    # Verify action is a valid audit action (0=added, 1=updated)
+    assert audit_log[0].action in {AuditAction.ADDED.value, AuditAction.UPDATED.value}
 
     # Verify actor (this is a constant from the handler)
     assert audit_log[0].actor == "catalog-service"

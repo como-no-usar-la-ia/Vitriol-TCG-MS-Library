@@ -55,13 +55,13 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_t
         library_id=library.id,
         catalog_item_id=item_dmu.id,
         quantity=1,
-        condition_enum=1,  # CardCondition.NEAR_MINT
+        condition=1,  # CardCondition.NEAR_MINT.value
     )
     lib_item_2 = LibraryItem(
         library_id=library.id,
         catalog_item_id=item_neo.id,
         quantity=1,
-        condition_enum=1,  # CardCondition.NEAR_MINT
+        condition=1,  # CardCondition.NEAR_MINT.value
     )
     db_session.add_all([lib_item_1, lib_item_2])
     await db_session.commit()
@@ -137,7 +137,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
             library_id=library.id,
             catalog_item_id=item.id,
             quantity=1,
-            condition_enum=1,  # CardCondition.NEAR_MINT
+            condition=1,  # CardCondition.NEAR_MINT.value
         )
         for item in [item_u, item_ub, item_r]
     ]
@@ -226,7 +226,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensur
             library_id=library.id,
             catalog_item_id=item.id,
             quantity=1,
-            condition_enum=1,  # CardCondition.NEAR_MINT
+            condition=1,  # CardCondition.NEAR_MINT.value
         )
         for item in [item_1, item_2, item_3]
     ]
@@ -343,7 +343,7 @@ async def test_combined_filters(http_client: AsyncClient, db_session, ensure_tes
             library_id=library.id,
             catalog_item_id=item.id,
             quantity=1,
-            condition_enum=1,  # CardCondition.NEAR_MINT
+            condition=1,  # CardCondition.NEAR_MINT.value
         )
         for item in [item_dmu_u, item_dmu_r, item_neo_u]
     ]

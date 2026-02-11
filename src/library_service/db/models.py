@@ -264,8 +264,8 @@ class LibraryItem(Base):
     __tablename__ = "library_item"
     __table_args__ = (
         UniqueConstraint(
-            "library_id", "catalog_item_id", "condition_enum", "language", "is_foil", "location_id",
-            name="library_item_library_id_catalog_item_id_condition_enum_language__key",
+            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id",
+            name="library_item_library_id_catalog_item_id_condition_language__key",
         ),
         CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
     )
@@ -285,14 +285,8 @@ class LibraryItem(Base):
     # Card properties
     quantity: Mapped[int] = mapped_column(default=1, nullable=False)
 
-    # Card condition - using ENUM column for normalization
-    # The condition VARCHAR column is kept for backwards compatibility during migration
-    condition: Mapped[str | None] = mapped_column(
-        String(20),
-        default="near_mint",
-        nullable=True,  # Deprecated: use condition_enum instead
-    )
-    condition_enum: Mapped[int] = mapped_column(
+    # Card condition - SMALLINT enum: 0=mint, 1=near_mint, 2=lightly_played, 3=moderately_played, 4=heavily_played, 5=damaged
+    condition: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         default=CardCondition.NEAR_MINT.value,
@@ -337,9 +331,8 @@ class LibraryItemAudit(Base):
     library_item_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
     library_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)
 
-    # What changed
-    action: Mapped[str] = mapped_column(String(20), nullable=False)
-    action_enum: Mapped[int] = mapped_column(
+    # What changed - SMALLINT enum: 0=added, 1=updated, 2=removed
+    action: Mapped[int] = mapped_column(
         Integer,
         default=AuditAction.ADDED.value,
         nullable=False,
@@ -359,9 +352,10 @@ class LibraryItemAudit(Base):
     )
 
     def __repr__(self) -> str:
+        action_str = audit_action_to_string(self.action)
         return (
-            f"<LibraryItemAudit(id={self.id}, action={self.action}, "
-            f"card_name={self.card_name})>"
+            f"<LibraryItemAudit(id={self.id}, action={action_str}, "
+            f"occurred_at={self.occurred_at})>"
         )
 
 

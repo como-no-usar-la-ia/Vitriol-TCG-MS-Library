@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import text
 
+from library_service.db.models import AuditAction
 from library_service.db.repository import LibraryRepository
 from library_service.nats.handlers import CatalogResolvedHandler
 
@@ -354,7 +355,7 @@ async def test_catalog_resolved_event_processing(
     # Verify audit entry
     audit_log = await repo.get_audit_log(library_id=library.id, limit=10)
     assert len(audit_log) >= 1
-    assert audit_log[0].action == "added"
+    assert audit_log[0].action == AuditAction.ADDED.value  # 0 = added
     assert audit_log[0].actor == "catalog-service"
 
     # Verify outbox event was created

@@ -43,7 +43,7 @@ TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
     "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test"
 )
-TEST_NATS_URL = os.environ.get("TEST_NATS_URL", "__REDACTADO_NATS_USER_PASS__//localhost:4222")
+TEST_NATS_URL = os.environ.get("TEST_NATS_URL", "__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222")
 
 
 @pytest.fixture(scope="session")
@@ -82,22 +82,7 @@ async def test_engine(test_settings: Settings):
         from sqlalchemy import text
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\""))
 
-        # Create ENUMs first (idempotent - skip if already exist from migrations)
-        await conn.execute(text("""
-            DO $$ BEGIN
-                CREATE TYPE card_condition AS ENUM (
-                    'mint', 'near_mint', 'lightly_played',
-                    'moderately_played', 'heavily_played', 'damaged'
-                );
-            EXCEPTION WHEN duplicate_object THEN null;
-            END $$
-        """))
-        await conn.execute(text("""
-            DO $$ BEGIN
-                CREATE TYPE audit_action AS ENUM ('added', 'updated', 'removed');
-            EXCEPTION WHEN duplicate_object THEN null;
-            END $$
-        """))
+        # Note: ENUMs no longer used after migration 23 - using SMALLINT instead
 
         # Create tenant table (needed by user_library)
         await conn.execute(text("""

@@ -45,7 +45,7 @@ async def verify_nats():
     """Verify NATS is running before starting tests."""
     try:
         nc = NATSClient()
-        await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//localhost:4222"], connect_timeout=2)
+        await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222"], connect_timeout=2)
         await nc.close()
     except Exception as e:
         pytest.skip(f"NATS not available: {e}")
@@ -55,7 +55,7 @@ async def verify_nats():
 async def nats_streams(verify_nats):
     """Ensure NATS streams are created."""
     nc = NATSClient()
-    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//localhost:4222"])
+    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222"])
     js = nc.jetstream()
 
     # Create S_EVT stream if not exists
@@ -77,7 +77,7 @@ async def nats_streams(verify_nats):
 async def nats_client(nats_streams):
     """Create NATS client for each test."""
     nc = NATSClient()
-    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//localhost:4222"])
+    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222"])
     yield nc
     await nc.close()
 
@@ -105,6 +105,24 @@ async def test_catalog_item(integration_db_session):
     if row:
         yield row[0]
     else:
+        # Get or create MTG game
+        game_result = await integration_db_session.execute(
+            text("SELECT id FROM game WHERE code = 'mtg'")
+        )
+        game_row = game_result.fetchone()
+        if game_row:
+            game_id = game_row[0]
+        else:
+            game_id = uuid.uuid4()
+            await integration_db_session.execute(
+                text("""
+                    INSERT INTO game (id, code, name)
+                    VALUES (:gid, 'mtg', 'Magic: The Gathering')
+                    ON CONFLICT (code) DO NOTHING
+                """),
+                {"gid": game_id},
+            )
+
         # Create a test catalog item with unique set_code to avoid conflicts
         card_id = uuid.uuid4()
         unique_set_code = f"TEST-{uuid.uuid4().hex[:8]}"
@@ -116,13 +134,14 @@ async def test_catalog_item(integration_db_session):
                     rarity, type_line, oracle_text, mana_cost, cmc,
                     image_uri, set_name, price_usd, price_usd_foil
                 ) VALUES (
-                    :id, game_id, :name, :set_code, :collector_number,
+                    :id, :game_id, :name, :set_code, :collector_number,
                     :rarity, :type_line, :oracle_text, :mana_cost, :cmc,
                     :image_uri, :set_name, :price_usd, :price_usd_foil
                 )
             """),
             {
                 "id": card_id,
+                "game_id": game_id,
                 "name": "Test Lightning Bolt",
                 "set_code": unique_set_code,
                 "collector_number": "001",

@@ -225,9 +225,9 @@ class LibraryRepository:
                 # If no catalog available, skip search filter
                 pass
         if condition:
-            # Convert string condition to integer for condition_enum filter
+            # Convert string condition to integer for condition filter
             condition_int = card_condition_from_string(condition)
-            conditions.append(LibraryItem.condition_enum == condition_int)
+            conditions.append(LibraryItem.condition == condition_int)
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
 
@@ -319,7 +319,7 @@ class LibraryRepository:
         conditions = [
             LibraryItem.library_id == library_id,
             LibraryItem.catalog_item_id == catalog_item_id,
-            LibraryItem.condition_enum == condition_int,
+            LibraryItem.condition == condition_int,
             LibraryItem.language == language,
             LibraryItem.is_foil == is_foil,
         ]
@@ -389,15 +389,14 @@ class LibraryRepository:
             )
             return existing, False
         else:
-            # Create new item - convert string condition to integer for condition_enum
+            # Create new item - convert string condition to integer
             condition_int = card_condition_from_string(condition)
             item = LibraryItem(
                 library_id=library_id,
                 location_id=location_id,
                 catalog_item_id=catalog_item_id,
                 quantity=quantity,
-                condition=condition,
-                condition_enum=condition_int,
+                condition=condition_int,
                 language=language,
                 is_foil=is_foil,
                 tags=tags or [],
@@ -489,8 +488,7 @@ class LibraryRepository:
         audit = LibraryItemAudit(
             library_item_id=library_item_id,
             library_id=library_id,
-            action=action,
-            action_enum=audit_action_from_string(action),
+            action=audit_action_from_string(action),
             delta=delta,
             actor=actor,
             reason=reason,
@@ -777,9 +775,9 @@ class LibraryRepository:
                 # If no catalog available, skip search filter
                 pass
         if condition:
-            # Convert string condition to integer for condition_enum filter
+            # Convert string condition to integer for condition filter
             condition_int = card_condition_from_string(condition)
-            conditions.append(LibraryItem.condition_enum == condition_int)
+            conditions.append(LibraryItem.condition == condition_int)
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
 

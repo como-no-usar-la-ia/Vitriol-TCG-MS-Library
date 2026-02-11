@@ -293,7 +293,7 @@ async def test_create_audit_entry(db_session: AsyncSession, sample_library: User
         actor="test-user",
     )
 
-    assert audit.action == "added"
+    assert audit.action == 0  # AuditAction.ADDED.value
     assert audit.actor == "test-user"
 
 

@@ -15,7 +15,7 @@ from mtcg_events.types import CardCondition
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library_service.config import get_settings
-from library_service.db.models import AuditAction
+from library_service.db.models import AuditAction, card_condition_to_string
 from library_service.db.outbox import OutboxRepository
 from library_service.db.processed import ProcessedEventRepository
 from library_service.db.repository import LibraryRepository
@@ -174,7 +174,7 @@ class CatalogResolvedHandler:
             catalog_card_id=catalog_card_id,
             card_name=card_name,
             quantity=item.quantity,
-            condition=CardCondition(item.condition),
+            condition=CardCondition(card_condition_to_string(item.condition)),
             is_foil=item.is_foil,
             language=item.language,
             batch_id=batch_id,

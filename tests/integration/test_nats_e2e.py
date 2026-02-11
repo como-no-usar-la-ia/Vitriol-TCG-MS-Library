@@ -14,6 +14,7 @@ import pytest
 from nats.js import JetStreamContext
 from sqlalchemy import text
 
+from library_service.db.models import AuditAction
 from library_service.nats.consumer import CatalogResolvedConsumer
 from library_service.nats.handlers import CatalogResolvedHandler
 from library_service.nats.publisher import OutboxRelay
@@ -696,7 +697,7 @@ async def test_library_audit_log_trail(
     assert len(audit_log) >= 1
 
     first_entry = audit_log[0]
-    assert first_entry.action == "added"
+    assert first_entry.action == AuditAction.ADDED.value  # 0 = added
     assert first_entry.delta["quantity"] == 3
 
     # Update the item (generates another audit entry)
@@ -721,4 +722,4 @@ async def test_library_audit_log_trail(
 
     # Most recent should be the original entry (added)
     recent_entry = audit_log[0]
-    assert recent_entry.action == "added"
+    assert recent_entry.action == AuditAction.ADDED.value  # 0 = added
