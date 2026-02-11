@@ -44,7 +44,7 @@ async def test_list_library_with_items(http_client: AsyncClient, db_session, ens
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=4,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     db_session.add(item)
     await db_session.commit()
@@ -125,7 +125,7 @@ async def test_get_item(http_client: AsyncClient, db_session, ensure_test_tenant
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=4,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     db_session.add(item)
     await db_session.commit()
@@ -178,7 +178,7 @@ async def test_update_item(http_client: AsyncClient, db_session, ensure_test_ten
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=4,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     db_session.add(item)
     await db_session.commit()
@@ -217,7 +217,7 @@ async def test_delete_item(http_client: AsyncClient, db_session, ensure_test_ten
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=4,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     db_session.add(item)
     await db_session.commit()
@@ -261,13 +261,13 @@ async def test_get_library_stats(http_client: AsyncClient, db_session, ensure_te
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=5,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     item2 = LibraryItem(
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=3,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
         is_foil=True,
     )
     db_session.add_all([item1, item2])
@@ -289,10 +289,10 @@ async def test_get_library_stats(http_client: AsyncClient, db_session, ensure_te
 
 
 @pytest.mark.asyncio
-async def test_search_items(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
+async def test_search_items(http_client: AsyncClient, db_session, ensure_test_tenant, test_game) -> None:
     """Test searching items by name."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem, Game
+    from catalog_service.db.models import CatalogItem
     from sqlalchemy import text
 
     # Create library using test tenant
@@ -303,21 +303,15 @@ async def test_search_items(http_client: AsyncClient, db_session, ensure_test_te
     db_session.add(library)
     await db_session.flush()
 
-    # Create catalog items for search
-    # First create a game
-    game = Game(code="mtg", name="Magic: The Gathering")
-    db_session.add(game)
-    await db_session.flush()
-
-    # Create catalog items
+    # Create catalog items using existing game
     catalog1 = CatalogItem(
-        game_id=game.id,
+        game_id=test_game,
         canonical_name="Lightning Bolt",
         set_code="A25",
         collector_number="141",
     )
     catalog2 = CatalogItem(
-        game_id=game.id,
+        game_id=test_game,
         canonical_name="Counterspell",
         set_code="A25",
         collector_number="56",
@@ -330,13 +324,13 @@ async def test_search_items(http_client: AsyncClient, db_session, ensure_test_te
         library_id=library.id,
         catalog_item_id=catalog1.id,
         quantity=4,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     item2 = LibraryItem(
         library_id=library.id,
         catalog_item_id=catalog2.id,
         quantity=2,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     db_session.add_all([item1, item2])
     await db_session.commit()
@@ -373,14 +367,14 @@ async def test_filter_by_foil(http_client: AsyncClient, db_session, ensure_test_
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=4,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
         is_foil=False,
     )
     item2 = LibraryItem(
         library_id=library.id,
         catalog_item_id=uuid.uuid4(),
         quantity=2,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
         is_foil=True,
     )
     db_session.add_all([item1, item2])
@@ -431,7 +425,7 @@ async def test_pagination(http_client: AsyncClient, db_session, ensure_test_tena
             library_id=library.id,
             catalog_item_id=uuid.uuid4(),
             quantity=1,
-            condition_enum="near_mint",
+            condition_enum=1,  # CardCondition.NEAR_MINT
         )
         items.append(item)
     db_session.add_all(items)

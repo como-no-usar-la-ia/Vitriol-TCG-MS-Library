@@ -490,6 +490,7 @@ class LibraryRepository:
             library_item_id=library_item_id,
             library_id=library_id,
             action=action,
+            action_enum=audit_action_from_string(action),
             delta=delta,
             actor=actor,
             reason=reason,

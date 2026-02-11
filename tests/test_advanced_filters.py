@@ -14,7 +14,7 @@ from .conftest import catalog_required
 async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by set code."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem, Game
+    from catalog_service.db.models import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -25,14 +25,14 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_t
     db_session.add(library)
     await db_session.flush()
 
-    # Create game
-    game = Game(name="Magic: The Gathering", code="mtg")
-    db_session.add(game)
-    await db_session.flush()
+    # Use existing game from seed data
+    from sqlalchemy import text
+    result = await db_session.execute(text("SELECT id FROM game WHERE code = 'mtg'"))
+    game_id = result.scalar_one()
 
     # Create catalog items with different sets
     item_dmu = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Card A",
         set_code="dmu",
         collector_number="1",
@@ -40,7 +40,7 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_t
         attributes={"color_identity": ["U"], "prices": {"usd": "1.00"}},
     )
     item_neo = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Card B",
         set_code="neo",
         collector_number="1",
@@ -55,13 +55,13 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_t
         library_id=library.id,
         catalog_item_id=item_dmu.id,
         quantity=1,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     lib_item_2 = LibraryItem(
         library_id=library.id,
         catalog_item_id=item_neo.id,
         quantity=1,
-        condition_enum="near_mint",
+        condition_enum=1,  # CardCondition.NEAR_MINT
     )
     db_session.add_all([lib_item_1, lib_item_2])
     await db_session.commit()
@@ -87,7 +87,7 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_t
 async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by color identity."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem, Game
+    from catalog_service.db.models import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -98,14 +98,14 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
     db_session.add(library)
     await db_session.flush()
 
-    # Create game
-    game = Game(name="Magic: The Gathering", code="mtg")
-    db_session.add(game)
-    await db_session.flush()
+    # Use existing game from seed data
+    from sqlalchemy import text
+    result = await db_session.execute(text("SELECT id FROM game WHERE code = 'mtg'"))
+    game_id = result.scalar_one()
 
     # Create catalog items with different colors
     item_u = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Blue Card",
         set_code="dmu",
         collector_number="1",
@@ -113,7 +113,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
         attributes={"color_identity": ["U"], "prices": {"usd": "1.00"}},
     )
     item_ub = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="UB Card",
         set_code="dmu",
         collector_number="2",
@@ -121,7 +121,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
         attributes={"color_identity": ["U", "B"], "prices": {"usd": "2.00"}},
     )
     item_r = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Red Card",
         set_code="dmu",
         collector_number="3",
@@ -137,7 +137,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
             library_id=library.id,
             catalog_item_id=item.id,
             quantity=1,
-            condition_enum="near_mint",
+            condition_enum=1,  # CardCondition.NEAR_MINT
         )
         for item in [item_u, item_ub, item_r]
     ]
@@ -176,7 +176,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
 async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by price range."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem, Game
+    from catalog_service.db.models import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -187,14 +187,14 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensur
     db_session.add(library)
     await db_session.flush()
 
-    # Create game
-    game = Game(name="Magic: The Gathering", code="mtg")
-    db_session.add(game)
-    await db_session.flush()
+    # Use existing game from seed data
+    from sqlalchemy import text
+    result = await db_session.execute(text("SELECT id FROM game WHERE code = 'mtg'"))
+    game_id = result.scalar_one()
 
     # Create catalog items with different prices
     item_1 = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Cheap Card",
         set_code="dmu",
         collector_number="1",
@@ -202,7 +202,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensur
         attributes={"color_identity": ["U"], "prices": {"usd": "0.50"}},
     )
     item_2 = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Medium Card",
         set_code="dmu",
         collector_number="2",
@@ -210,7 +210,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensur
         attributes={"color_identity": ["B"], "prices": {"usd": "2.50"}},
     )
     item_3 = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="Expensive Card",
         set_code="dmu",
         collector_number="3",
@@ -226,7 +226,7 @@ async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensur
             library_id=library.id,
             catalog_item_id=item.id,
             quantity=1,
-            condition_enum="near_mint",
+            condition_enum=1,  # CardCondition.NEAR_MINT
         )
         for item in [item_1, item_2, item_3]
     ]
@@ -293,7 +293,7 @@ async def test_filter_invalid_color(http_client: AsyncClient, ensure_test_tenant
 async def test_combined_filters(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test combining multiple filters."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem, Game
+    from catalog_service.db.models import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -304,14 +304,14 @@ async def test_combined_filters(http_client: AsyncClient, db_session, ensure_tes
     db_session.add(library)
     await db_session.flush()
 
-    # Create game
-    game = Game(name="Magic: The Gathering", code="mtg")
-    db_session.add(game)
-    await db_session.flush()
+    # Use existing game from seed data
+    from sqlalchemy import text
+    result = await db_session.execute(text("SELECT id FROM game WHERE code = 'mtg'"))
+    game_id = result.scalar_one()
 
     # Create catalog items
     item_dmu_u = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="DMU Blue",
         set_code="dmu",
         collector_number="1",
@@ -319,7 +319,7 @@ async def test_combined_filters(http_client: AsyncClient, db_session, ensure_tes
         attributes={"color_identity": ["U"], "prices": {"usd": "1.00"}},
     )
     item_dmu_r = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="DMU Red",
         set_code="dmu",
         collector_number="2",
@@ -327,7 +327,7 @@ async def test_combined_filters(http_client: AsyncClient, db_session, ensure_tes
         attributes={"color_identity": ["R"], "prices": {"usd": "3.00"}},
     )
     item_neo_u = CatalogItem(
-        game_id=game.id,
+        game_id=game_id,
         canonical_name="NEO Blue",
         set_code="neo",
         collector_number="1",
@@ -343,7 +343,7 @@ async def test_combined_filters(http_client: AsyncClient, db_session, ensure_tes
             library_id=library.id,
             catalog_item_id=item.id,
             quantity=1,
-            condition_enum="near_mint",
+            condition_enum=1,  # CardCondition.NEAR_MINT
         )
         for item in [item_dmu_u, item_dmu_r, item_neo_u]
     ]

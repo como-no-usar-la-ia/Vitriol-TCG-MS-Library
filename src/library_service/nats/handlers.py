@@ -107,13 +107,13 @@ class CatalogResolvedHandler:
             library_id=library.id,
             catalog_item_id=catalog_item_id,
             quantity=quantity,
-            condition=CardCondition.NEAR_MINT.value,
+            condition="near_mint",
             language="en",
             is_foil=False,
         )
 
         # Create audit entry
-        action = AuditAction.ADDED.value if was_created else AuditAction.UPDATED.value
+        action = "added" if was_created else "updated"
         await self._library_repo.create_audit_entry(
             library_item_id=item.id,
             library_id=library.id,

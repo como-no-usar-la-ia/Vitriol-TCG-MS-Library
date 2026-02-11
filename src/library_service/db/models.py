@@ -126,8 +126,10 @@ _CARD_CONDITION_INT_TO_STR = {
 }
 
 
-def card_condition_from_string(value: str) -> int:
+def card_condition_from_string(value: str | int) -> int:
     """Convert string value to integer enum value."""
+    if isinstance(value, int):
+        return value
     return _CARD_CONDITION_STR_TO_INT.get(value.lower(), 1)  # Default to near_mint
 
 
@@ -154,8 +156,10 @@ _AUDIT_ACTION_STR_TO_INT = {
 _AUDIT_ACTION_INT_TO_STR = {v: k for k, v in _AUDIT_ACTION_STR_TO_INT.items()}
 
 
-def audit_action_from_string(value: str) -> int:
+def audit_action_from_string(value: str | int) -> int:
     """Convert string value to integer enum value."""
+    if isinstance(value, int):
+        return value
     return _AUDIT_ACTION_STR_TO_INT.get(value.lower(), 0)  # Default to added
 
 
@@ -237,7 +241,7 @@ class LibraryLocation(Base):
         nullable=True,
         comment="binder, box, sleeve, etc.",
     )
-    meta: Mapped[dict] = mapped_column(JSONB, nullable=False, default={}, server_default="{}")
+    meta: Mapped[dict] = mapped_column("metadata", JSONB, nullable=False, default={}, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

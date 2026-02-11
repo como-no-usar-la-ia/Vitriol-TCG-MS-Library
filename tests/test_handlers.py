@@ -100,8 +100,8 @@ async def test_handle_creates_audit_entry(
     expected_card_name = sample_catalog_resolved_event["payload"]["card"]["name"]
     assert audit_log[0].delta["card_name"] == expected_card_name
 
-    # Verify action is a valid AuditAction enum value
-    assert audit_log[0].action in {AuditAction.ADDED.value, AuditAction.UPDATED.value}
+    # Verify action is a valid audit action string
+    assert audit_log[0].action in {"added", "updated"}
 
     # Verify actor (this is a constant from the handler)
     assert audit_log[0].actor == "catalog-service"

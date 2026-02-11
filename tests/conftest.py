@@ -82,15 +82,21 @@ async def test_engine(test_settings: Settings):
         from sqlalchemy import text
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\""))
 
-        # Create ENUMs first
+        # Create ENUMs first (idempotent - skip if already exist from migrations)
         await conn.execute(text("""
-            CREATE TYPE card_condition AS ENUM (
-                'mint', 'near_mint', 'lightly_played',
-                'moderately_played', 'heavily_played', 'damaged'
-            )
+            DO $$ BEGIN
+                CREATE TYPE card_condition AS ENUM (
+                    'mint', 'near_mint', 'lightly_played',
+                    'moderately_played', 'heavily_played', 'damaged'
+                );
+            EXCEPTION WHEN duplicate_object THEN null;
+            END $$
         """))
         await conn.execute(text("""
-            CREATE TYPE audit_action AS ENUM ('added', 'updated', 'removed')
+            DO $$ BEGIN
+                CREATE TYPE audit_action AS ENUM ('added', 'updated', 'removed');
+            EXCEPTION WHEN duplicate_object THEN null;
+            END $$
         """))
 
         # Create tenant table (needed by user_library)
@@ -107,6 +113,13 @@ async def test_engine(test_settings: Settings):
         """))
 
         await conn.run_sync(Base.metadata.create_all)
+
+        # Drop cross-service FK constraints that don't apply in unit tests
+        # (library_item.catalog_item_id → catalog_item is a cross-service concern)
+        await conn.execute(text("""
+            ALTER TABLE library_item
+            DROP CONSTRAINT IF EXISTS library_item_catalog_item_id_fkey
+        """))
 
         # Create minimal catalog tables for advanced filter tests
         # Only if catalog service is available
@@ -156,23 +169,8 @@ async def test_engine(test_settings: Settings):
 
     yield engine
 
-    # Drop tables
-    async with engine.begin() as conn:
-        if catalog_available():
-            from sqlalchemy import text
-            # Drop catalog tables first
-            await conn.execute(text("DROP TABLE IF EXISTS catalog_item CASCADE"))
-            await conn.execute(text("DROP TABLE IF EXISTS game CASCADE"))
-
-        await conn.run_sync(Base.metadata.drop_all)
-
-        # Drop tenant table
-        await conn.execute(text("DROP TABLE IF EXISTS tenant CASCADE"))
-
-        # Drop ENUMs last (after tables are dropped)
-        await conn.execute(text("DROP TYPE IF EXISTS audit_action CASCADE"))
-        await conn.execute(text("DROP TYPE IF EXISTS card_condition CASCADE"))
-
+    # Don't drop tables - schema is managed by SQL migrations
+    # Just dispose the engine connection pool
     await engine.dispose()
 
 
@@ -202,18 +200,16 @@ async def db_session(
         )
         from sqlalchemy import text
 
-        # Clean up catalog tables if they exist
-        if catalog_available():
-            await session.execute(text("DELETE FROM catalog_item"))
-            await session.execute(text("DELETE FROM game"))
-
+        # Clean up test data in correct FK order
+        # Don't delete from game/tenant - they have seed data with FK refs from game_format
         await session.execute(LibraryItemAudit.__table__.delete())
         await session.execute(LibraryItem.__table__.delete())
         await session.execute(LibraryLocation.__table__.delete())
         await session.execute(UserLibrary.__table__.delete())
-        await session.execute(text("DELETE FROM tenant"))  # Clean tenant table
         await session.execute(OutboxEvent.__table__.delete())
         await session.execute(ProcessedEvent.__table__.delete())
+        # Clean up test catalog_items (cross-service, created by advanced filter tests)
+        await session.execute(text("DELETE FROM catalog_item"))
         await session.commit()
 
 
@@ -246,12 +242,6 @@ async def sample_tenant(db_session: AsyncSession) -> uuid.UUID:
 
     Returns the tenant UUID.
     """
-    from sqlalchemy import text
-    """Create a sample tenant for tests.
-
-    Returns the tenant UUID.
-    """
-    import uuid
     from sqlalchemy import text
 
     tenant_id = uuid.uuid4()
@@ -298,29 +288,6 @@ async def http_client(
 
 
 @pytest_asyncio.fixture()
-async def http_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
-    """Create HTTP test client with DB session override."""
-    from library_service.api.dependencies import get_db_session
-
-    # Override the DB session dependency for tests
-    async def override_get_db_session():
-        yield db_session
-
-    app.dependency_overrides[get_db_session] = override_get_db_session
-
-    try:
-        transport = ASGITransport(app=app)
-        async with AsyncClient(
-            transport=transport,
-            base_url="http://test",
-        ) as client:
-            yield client
-    finally:
-        # Clean up override
-        app.dependency_overrides.clear()
-
-
-@pytest_asyncio.fixture()
 async def http_client_with_headers(
     http_client: AsyncClient,
     ensure_test_tenant: uuid.UUID,
@@ -340,6 +307,32 @@ async def http_client_with_headers(
             "X-User-ID": "test-user",
         },
     )
+
+
+@pytest_asyncio.fixture()
+async def test_game(db_session: AsyncSession):
+    """Get or create the 'mtg' game for tests.
+
+    Uses the seed data game if it exists (from migrations),
+    otherwise creates one.
+    """
+    from sqlalchemy import text
+
+    result = await db_session.execute(
+        text("SELECT id FROM game WHERE code = 'mtg'")
+    )
+    row = result.first()
+    if row:
+        return row[0]  # Return existing game UUID
+
+    # Create if not exists
+    game_id = uuid.uuid4()
+    await db_session.execute(text("""
+        INSERT INTO game (id, code, name)
+        VALUES (:gid, :code, :name)
+        ON CONFLICT (code) DO NOTHING
+    """), {"gid": str(game_id), "code": "mtg", "name": "Magic: The Gathering"})
+    return game_id
 
 
 @pytest.fixture

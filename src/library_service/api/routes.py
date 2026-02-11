@@ -18,7 +18,7 @@ from library_service.api.schemas import (
     LocationStatsResponse,
     LocationUpdate,
 )
-from library_service.db.models import card_condition_to_string
+from library_service.db.models import card_condition_from_string, card_condition_to_string
 from library_service.db.repository import LibraryRepository
 from mtcg_events.types import CardCondition
 
@@ -414,8 +414,8 @@ async def update_item(
     if request.quantity is not None and request.quantity != item.quantity:
         delta["quantity"] = {"old": item.quantity, "new": request.quantity}
 
-    if request.condition is not None and request.condition.value != item.condition:
-        delta["condition"] = {"old": item.condition, "new": request.condition.value}
+    if request.condition is not None and card_condition_from_string(request.condition.value) != item.condition_enum:
+        delta["condition"] = {"old": card_condition_to_string(item.condition_enum) if item.condition_enum is not None else None, "new": request.condition.value}
 
     if request.language is not None and request.language != item.language:
         delta["language"] = {"old": item.language, "new": request.language}
@@ -466,6 +466,7 @@ async def update_item(
         item_id,
         quantity=request.quantity,
         condition=request.condition.value if request.condition else None,
+        condition_enum=card_condition_from_string(request.condition.value) if request.condition else None,
         language=request.language,
         is_foil=request.is_foil,
         location_id=request.location_id,
