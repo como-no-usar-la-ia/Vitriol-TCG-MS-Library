@@ -121,7 +121,7 @@ _CARD_CONDITION_INT_TO_STR = {
     0: "mint",
     1: "near_mint",
     2: "lightly_played",
-    3: "played",  # API uses "played" not "moderately_played"
+    3: "moderately_played",  # Frontend expects "moderately_played"
     4: "heavily_played",
     5: "damaged",
 }
