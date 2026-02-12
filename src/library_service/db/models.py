@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
     func,
@@ -287,7 +288,7 @@ class LibraryItem(Base):
 
     # Card condition - SMALLINT enum: 0=mint, 1=near_mint, 2=lightly_played, 3=moderately_played, 4=heavily_played, 5=damaged
     condition: Mapped[int] = mapped_column(
-        Integer,
+        SmallInteger,
         nullable=False,
         default=CardCondition.NEAR_MINT.value,
     )
@@ -333,7 +334,7 @@ class LibraryItemAudit(Base):
 
     # What changed - SMALLINT enum: 0=added, 1=updated, 2=removed
     action: Mapped[int] = mapped_column(
-        Integer,
+        SmallInteger,
         default=AuditAction.ADDED.value,
         nullable=False,
     )

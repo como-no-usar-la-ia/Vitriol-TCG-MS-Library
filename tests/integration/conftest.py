@@ -49,8 +49,20 @@ async def cleanup_global_engine():
 @pytest_asyncio.fixture(scope="session")
 async def integration_engine():
     """Create database engine for integration tests."""
+    # Use postgresql+asyncpg driver and pool to avoid psycopg2 conflict
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.dialects.postgresql import asyncpg
+
+    # Use postgresql+asyncpg in TEST_DATABASE_URL
+    db_url = TEST_DATABASE_URL.replace(
+        "postgresql+asyncpg://",
+        "postgresql+asyncpg://"
+    )
+
+    # Use NullPool to avoid connection issues between tests
+    from sqlalchemy.pool import NullPool
     engine = create_async_engine(
-        TEST_DATABASE_URL,
+        db_url,
         echo=False,
         poolclass=NullPool,
     )

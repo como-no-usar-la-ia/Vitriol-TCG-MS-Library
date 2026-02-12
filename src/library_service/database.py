@@ -17,6 +17,15 @@ from library_service.config import get_settings
 def create_engine() -> AsyncEngine:
     """Create async SQLAlchemy engine."""
     settings = get_settings()
+
+    # Build the connection URL with explicit driver
+    # Use postgresql+asyncpg driver to avoid psycopg2 conflict
+    if "postgresql+asyncpg" not in settings.database_url:
+        settings.database_url = settings.database_url.replace(
+            "postgresql://",
+            "postgresql+asyncpg://"
+        )
+
     engine = create_async_engine(
         settings.database_url,
         echo=settings.log_level == "DEBUG",

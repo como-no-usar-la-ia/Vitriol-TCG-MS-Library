@@ -5,7 +5,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, delete, desc, Float, func, or_, select, text, update
+from sqlalchemy import Integer, and_, cast, delete, desc, Float, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -227,7 +227,7 @@ class LibraryRepository:
         if condition:
             # Convert string condition to integer for condition filter
             condition_int = card_condition_from_string(condition)
-            conditions.append(LibraryItem.condition == condition_int)
+            conditions.append(cast(LibraryItem.condition, Integer) == condition_int)  # Cast to avoid SMALLINT type issues
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
 
@@ -319,7 +319,7 @@ class LibraryRepository:
         conditions = [
             LibraryItem.library_id == library_id,
             LibraryItem.catalog_item_id == catalog_item_id,
-            LibraryItem.condition == condition_int,
+            cast(LibraryItem.condition, Integer) == condition_int,  # Cast to avoid SMALLINT type issues
             LibraryItem.language == language,
             LibraryItem.is_foil == is_foil,
         ]
@@ -531,26 +531,19 @@ class LibraryRepository:
         """
         # Total items
         total_result = await self._session.execute(
-            select(text("COUNT(*)"))
-            .select_from(select(LibraryItem).where(LibraryItem.library_id == library_id).subquery())
+            select(func.count(LibraryItem.id)).where(LibraryItem.library_id == library_id)
         )
         total_items = total_result.scalar() or 0
 
         # Total cards (sum of quantities)
         cards_result = await self._session.execute(
-            select(text("COALESCE(SUM(quantity), 0)"))
-            .select_from(select(LibraryItem).where(LibraryItem.library_id == library_id).subquery())
+            select(func.coalesce(func.sum(LibraryItem.quantity), 0)).where(LibraryItem.library_id == library_id)
         )
         total_cards = cards_result.scalar() or 0
 
         # Foil count
         foil_result = await self._session.execute(
-            select(text("COUNT(*)"))
-            .select_from(
-                select(LibraryItem)
-                .where(and_(LibraryItem.library_id == library_id, LibraryItem.is_foil == True))
-                .subquery()
-            )
+            select(func.count()).where(and_(LibraryItem.library_id == library_id, LibraryItem.is_foil == True))
         )
         foil_items = foil_result.scalar() or 0
 
@@ -777,7 +770,7 @@ class LibraryRepository:
         if condition:
             # Convert string condition to integer for condition filter
             condition_int = card_condition_from_string(condition)
-            conditions.append(LibraryItem.condition == condition_int)
+            conditions.append(cast(LibraryItem.condition, Integer) == condition_int)  # Cast to avoid SMALLINT type issues
         if is_foil is not None:
             conditions.append(LibraryItem.is_foil == is_foil)
 
