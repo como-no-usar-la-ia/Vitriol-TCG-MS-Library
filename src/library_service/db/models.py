@@ -259,16 +259,68 @@ class LibraryLocation(Base):
         return f"<LibraryLocation(id={self.id}, library_id={self.library_id}, name={self.name})>"
 
 
+class Deck(Base):
+    """Deck table - minimal model for foreign key reference.
+
+    Full deck management is handled by the Deckbuilder Service.
+    This model exists only for SQLAlchemy FK resolution.
+    """
+
+    __tablename__ = "deck"
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    game_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    format_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    commander_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    location_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("library_location.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    card_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    estimated_price: Mapped[int | None] = mapped_column(nullable=True)  # cents
+    is_public: Mapped[bool] = mapped_column(default=False, nullable=False)
+    is_archived: Mapped[bool] = mapped_column(default=False, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return f"<Deck(id={self.id}, name={self.name})>"
+
+
 class LibraryItem(Base):
-    """Card item in user library."""
+    """Card item in user library.
+
+    A card can be:
+    - In a location (location_id set, deck_id NULL) - loose card in a container
+    - In a deck (deck_id set, location_id NULL) - card physically in a deck
+    - Unassigned (both NULL) - card not yet placed anywhere
+
+    The effective physical location of a card in a deck is derived from deck.location_id.
+    """
 
     __tablename__ = "library_item"
     __table_args__ = (
         UniqueConstraint(
-            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id",
-            name="library_item_library_id_catalog_item_id_condition_language__key",
+            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id", "deck_id",
+            name="uq_library_item_pile",
         ),
         CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
+        CheckConstraint(
+            "NOT (location_id IS NOT NULL AND deck_id IS NOT NULL)",
+            name="chk_library_item_single_placement",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
@@ -277,6 +329,9 @@ class LibraryItem(Base):
     )
     location_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("library_location.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    deck_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("deck.id", ondelete="SET NULL"), nullable=True, index=True,
     )
 
     # Card identification - references catalog_item table (FK enforced at DB level,
