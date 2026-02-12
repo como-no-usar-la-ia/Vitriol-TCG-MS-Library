@@ -150,6 +150,7 @@ async def list_decks(
     user_id: UserId,
     game_id: uuid.UUID | None = Query(None, description="Filter by game ID"),
     format_id: uuid.UUID | None = Query(None, description="Filter by format ID"),
+    location_id: uuid.UUID | None = Query(None, description="Filter by location/container ID"),
     include_archived: bool = Query(False, description="Include archived decks"),
 ) -> DeckListResponse:
     """List all decks for the user.
@@ -160,11 +161,16 @@ async def list_decks(
         user_id: User ID
         game_id: Filter by game
         format_id: Filter by format
+        location_id: Filter by location/container
         include_archived: Include archived decks
 
     Returns:
         List of decks
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"list_decks called with location_id={location_id}, game_id={game_id}")
+
     repo = LibraryRepository(session)
 
     decks = await repo.get_decks_by_user(
@@ -172,8 +178,11 @@ async def list_decks(
         user_id=user_id,
         game_id=game_id,
         format_id=format_id,
+        location_id=location_id,
         include_archived=include_archived,
     )
+
+    logger.info(f"Found {len(decks)} decks")
 
     return DeckListResponse(
         items=[_deck_to_response(d) for d in decks],
@@ -371,17 +380,37 @@ async def get_deck_items(
         limit=limit,
     )
 
-    # Convert to response format
-    from library_service.db.models import card_condition_to_string
+    # Fetch card names from catalog_item in bulk
+    from library_service.db.models import CatalogItem, LibraryLocation, card_condition_to_string
+    from sqlalchemy import select
+
+    # Collect all catalog_item_ids
+    catalog_ids = {item.catalog_item_id for item in items}
+
+    # Fetch all names in a single query
+    card_names: dict[uuid.UUID, str] = {}
+    if catalog_ids:
+        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name).where(
+            CatalogItem.id.in_(catalog_ids)
+        )
+        card_result = await session.execute(card_stmt)
+        card_names = {row[0]: row[1] for row in card_result}
+
+    # Fetch deck's location name if deck has a location
+    deck_location_name = None
+    if deck.location_id:
+        loc_stmt = select(LibraryLocation.name).where(LibraryLocation.id == deck.location_id)
+        loc_result = await session.execute(loc_stmt)
+        deck_location_name = loc_result.scalar_one_or_none()
 
     item_responses = []
     for item in items:
         item_responses.append(
-            LibraryListResponse.model_fields["items"].annotation[0](  # LibraryItemResponse
+            LibraryItemResponse(
                 id=item.id,
                 catalog_item_id=item.catalog_item_id,
                 catalog_card_id=str(item.catalog_item_id),
-                card_name=getattr(item, "card_name", "") or "",
+                card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
                 quantity=item.quantity,
                 condition=card_condition_to_string(item.condition),
                 language=item.language,
@@ -390,6 +419,9 @@ async def get_deck_items(
                 notes=item.notes,
                 location_id=item.location_id,
                 location_name=None,
+                deck_id=item.deck_id,
+                deck_name=deck.name,
+                deck_location_name=deck_location_name,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )

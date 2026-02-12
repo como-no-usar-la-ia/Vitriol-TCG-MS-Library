@@ -299,6 +299,7 @@ class LibraryRepository:
         language: str,
         is_foil: bool,
         location_id: uuid.UUID | None = None,
+        deck_id: uuid.UUID | None = None,
     ) -> LibraryItem | None:
         """Find existing item that matches the criteria.
 
@@ -311,6 +312,7 @@ class LibraryRepository:
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
+            deck_id: Deck UUID (optional)
 
         Returns:
             LibraryItem instance or None
@@ -330,6 +332,11 @@ class LibraryRepository:
         else:
             conditions.append(LibraryItem.location_id.is_(None))
 
+        if deck_id is not None:
+            conditions.append(LibraryItem.deck_id == deck_id)
+        else:
+            conditions.append(LibraryItem.deck_id.is_(None))
+
         result = await self._session.execute(
             select(LibraryItem).where(and_(*conditions))
         )
@@ -344,6 +351,7 @@ class LibraryRepository:
         language: str = "en",
         is_foil: bool = False,
         location_id: uuid.UUID | None = None,
+        deck_id: uuid.UUID | None = None,
         tags: list[str] | None = None,
         notes: str | None = None,
         purchase_price: int | None = None,
@@ -362,6 +370,7 @@ class LibraryRepository:
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
+            deck_id: Deck UUID (optional, mutually exclusive with location_id)
             tags: List of tags (optional)
             notes: User notes (optional)
             purchase_price: Purchase price in cents (optional)
@@ -377,6 +386,7 @@ class LibraryRepository:
             language=language,
             is_foil=is_foil,
             location_id=location_id,
+            deck_id=deck_id,
         )
 
         if existing:
@@ -395,6 +405,7 @@ class LibraryRepository:
             item = LibraryItem(
                 library_id=library_id,
                 location_id=location_id,
+                deck_id=deck_id,
                 catalog_item_id=catalog_item_id,
                 quantity=quantity,
                 condition=condition_int,
@@ -433,8 +444,8 @@ class LibraryRepository:
 
         for key, value in updates.items():
             if hasattr(item, key):
-                # Skip None values for non-nullable fields (except location_id which can be None)
-                if value is None and key != "location_id":
+                # Skip None values for non-nullable fields (except location_id and deck_id which can be None)
+                if value is None and key not in ("location_id", "deck_id"):
                     current_value = getattr(item, key)
                     # Don't set None for non-nullable fields
                     if current_value is not None:
@@ -637,19 +648,59 @@ class LibraryRepository:
     ) -> dict[uuid.UUID | None, int]:
         """Get item count grouped by location.
 
+        Includes both:
+        - Items with location_id directly set (loose cards)
+        - Items in decks that have a location_id (cards within decks in this location)
+
         Args:
             library_id: Library UUID
 
         Returns:
             Dictionary mapping location_id to item count (includes None for unlocated)
         """
-        result = await self._session.execute(
+        # Count items with direct location_id
+        direct_result = await self._session.execute(
             select(LibraryItem.location_id, func.count(LibraryItem.id))
             .where(LibraryItem.library_id == library_id)
+            .where(LibraryItem.location_id.isnot(None))
             .group_by(LibraryItem.location_id)
         )
 
-        return {row[0]: row[1] for row in result}
+        counts: dict[uuid.UUID | None, int] = {row[0]: row[1] for row in direct_result}
+
+        # Count items in decks that have a location_id
+        # Join LibraryItem with Deck to get deck's location_id
+        deck_items_result = await self._session.execute(
+            select(Deck.location_id, func.count(LibraryItem.id))
+            .select_from(LibraryItem)
+            .join(Deck, LibraryItem.deck_id == Deck.id)
+            .where(LibraryItem.library_id == library_id)
+            .where(LibraryItem.deck_id.isnot(None))
+            .where(Deck.location_id.isnot(None))
+            .group_by(Deck.location_id)
+        )
+
+        # Add deck items to counts
+        for row in deck_items_result:
+            loc_id = row[0]
+            count = row[1]
+            if loc_id in counts:
+                counts[loc_id] += count
+            else:
+                counts[loc_id] = count
+
+        # Count items with no location (neither direct nor via deck)
+        unlocated_result = await self._session.execute(
+            select(func.count(LibraryItem.id))
+            .where(LibraryItem.library_id == library_id)
+            .where(LibraryItem.location_id.is_(None))
+            .where(LibraryItem.deck_id.is_(None))
+        )
+        unlocated_count = unlocated_result.scalar() or 0
+        if unlocated_count > 0:
+            counts[None] = unlocated_count
+
+        return counts
 
     async def get_location_stats(
         self, location_id: uuid.UUID
@@ -879,6 +930,7 @@ class LibraryRepository:
         user_id: str,
         game_id: uuid.UUID | None = None,
         format_id: uuid.UUID | None = None,
+        location_id: uuid.UUID | None = None,
         is_archived: bool | None = False,
         include_archived: bool = False,
     ) -> list[Deck]:
@@ -889,6 +941,7 @@ class LibraryRepository:
             user_id: User identifier
             game_id: Filter by game
             format_id: Filter by format
+            location_id: Filter by location/container
             is_archived: Filter by archived status
             include_archived: If True, include archived decks
 
@@ -904,6 +957,9 @@ class LibraryRepository:
             conditions.append(Deck.game_id == game_id)
         if format_id is not None:
             conditions.append(Deck.format_id == format_id)
+        if location_id is not None:
+            conditions.append(Deck.location_id == location_id)
+            logger.info(f"Filtering decks by location_id={location_id}")
         if not include_archived and is_archived is not None:
             conditions.append(Deck.is_archived == is_archived)
 
