@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from library_service.api.metrics import PrometheusASGIMiddleware, metrics_endpoint
 from library_service.api.rate_limit import RateLimitMiddleware
 from library_service.api.routes import router
+from library_service.api.deck_routes import router as deck_router
 from library_service.config import get_settings
 from library_service.database import close_db, get_session_factory, wait_for_db
 from library_service.nats import (
@@ -83,6 +84,7 @@ app.add_middleware(
 
 # Include routes
 app.include_router(router)
+app.include_router(deck_router)
 
 
 @app.get("/health")

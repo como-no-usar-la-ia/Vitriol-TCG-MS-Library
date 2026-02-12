@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from library_service.db.models import (
     AuditAction,
     CardCondition,
+    Deck,
     LibraryItem,
     LibraryItemAudit,
     LibraryLocation,
@@ -812,3 +813,236 @@ class LibraryRepository:
         items = list(result.scalars().all())
 
         return items, total
+
+    # ========================================
+    # Deck methods
+    # ========================================
+
+    async def create_deck(
+        self,
+        tenant_id: uuid.UUID,
+        user_id: str,
+        name: str,
+        game_id: uuid.UUID,
+        format_id: uuid.UUID | None = None,
+        description: str | None = None,
+        location_id: uuid.UUID | None = None,
+        commander_id: uuid.UUID | None = None,
+    ) -> Deck:
+        """Create a new deck.
+
+        Args:
+            tenant_id: Tenant UUID
+            user_id: User identifier
+            name: Deck name
+            game_id: Game UUID (MTG, Pokémon, etc.)
+            format_id: Format UUID (Standard, Modern, etc.)
+            description: Optional description
+            location_id: Optional location where deck is stored
+            commander_id: Optional commander card ID (for Commander format)
+
+        Returns:
+            Created Deck instance
+        """
+        deck = Deck(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            name=name,
+            game_id=game_id,
+            format_id=format_id,
+            description=description,
+            location_id=location_id,
+            commander_id=commander_id,
+        )
+        self._session.add(deck)
+        await self._session.flush()
+        logger.info(f"Created deck {deck.id} for {tenant_id}:{user_id}")
+        return deck
+
+    async def get_deck(self, deck_id: uuid.UUID) -> Deck | None:
+        """Get a deck by ID.
+
+        Args:
+            deck_id: Deck UUID
+
+        Returns:
+            Deck instance or None
+        """
+        result = await self._session.execute(
+            select(Deck).where(Deck.id == deck_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_decks_by_user(
+        self,
+        tenant_id: uuid.UUID,
+        user_id: str,
+        game_id: uuid.UUID | None = None,
+        format_id: uuid.UUID | None = None,
+        is_archived: bool | None = False,
+        include_archived: bool = False,
+    ) -> list[Deck]:
+        """Get all decks for a user with optional filters.
+
+        Args:
+            tenant_id: Tenant UUID
+            user_id: User identifier
+            game_id: Filter by game
+            format_id: Filter by format
+            is_archived: Filter by archived status
+            include_archived: If True, include archived decks
+
+        Returns:
+            List of Deck instances
+        """
+        conditions = [
+            Deck.tenant_id == tenant_id,
+            Deck.user_id == user_id,
+        ]
+
+        if game_id is not None:
+            conditions.append(Deck.game_id == game_id)
+        if format_id is not None:
+            conditions.append(Deck.format_id == format_id)
+        if not include_archived and is_archived is not None:
+            conditions.append(Deck.is_archived == is_archived)
+
+        result = await self._session.execute(
+            select(Deck)
+            .where(and_(*conditions))
+            .order_by(desc(Deck.updated_at))
+        )
+        return list(result.scalars().all())
+
+    async def update_deck(
+        self,
+        deck_id: uuid.UUID,
+        name: str | None = None,
+        description: str | None = None,
+        location_id: uuid.UUID | None = None,
+        format_id: uuid.UUID | None = None,
+        is_archived: bool | None = None,
+    ) -> Deck | None:
+        """Update a deck.
+
+        Args:
+            deck_id: Deck UUID
+            name: New name
+            description: New description
+            location_id: New location (or None to unset)
+            format_id: New format
+            is_archived: Archive/unarchive
+
+        Returns:
+            Updated Deck or None if not found
+        """
+        deck = await self.get_deck(deck_id)
+        if deck is None:
+            return None
+
+        if name is not None:
+            deck.name = name
+        if description is not None:
+            deck.description = description
+        if location_id != ...:  # Allow setting to None explicitly
+            deck.location_id = location_id
+        if format_id is not None:
+            deck.format_id = format_id
+        if is_archived is not None:
+            deck.is_archived = is_archived
+
+        await self._session.flush()
+        return deck
+
+    async def delete_deck(self, deck_id: uuid.UUID) -> bool:
+        """Delete a deck.
+
+        Note: This will set deck_id to NULL on all library_items in this deck
+        due to ON DELETE SET NULL.
+
+        Args:
+            deck_id: Deck UUID
+
+        Returns:
+            True if deleted, False if not found
+        """
+        result = await self._session.execute(
+            delete(Deck).where(Deck.id == deck_id)
+        )
+        await self._session.flush()
+        return result.rowcount > 0
+
+    async def get_deck_items(
+        self,
+        deck_id: uuid.UUID,
+        page: int = 1,
+        limit: int = 50,
+    ) -> tuple[list[LibraryItem], int]:
+        """Get all items in a deck.
+
+        Args:
+            deck_id: Deck UUID
+            page: Page number
+            limit: Items per page
+
+        Returns:
+            Tuple of (items, total count)
+        """
+        # Count query
+        count_result = await self._session.execute(
+            select(func.count(LibraryItem.id)).where(LibraryItem.deck_id == deck_id)
+        )
+        total = count_result.scalar() or 0
+
+        # Items query with catalog join for card info
+        if CatalogItem is not None:
+            query = (
+                select(LibraryItem)
+                .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
+                .where(LibraryItem.deck_id == deck_id)
+                .order_by(desc(LibraryItem.created_at))
+            )
+        else:
+            query = (
+                select(LibraryItem)
+                .where(LibraryItem.deck_id == deck_id)
+                .order_by(desc(LibraryItem.created_at))
+            )
+
+        query = query.offset((page - 1) * limit).limit(limit)
+        result = await self._session.execute(query)
+        items = list(result.scalars().all())
+
+        return items, total
+
+    async def get_deck_stats(self, deck_id: uuid.UUID) -> dict[str, Any] | None:
+        """Get statistics for a deck.
+
+        Args:
+            deck_id: Deck UUID
+
+        Returns:
+            Dictionary with stats or None if deck not found
+        """
+        deck = await self.get_deck(deck_id)
+        if deck is None:
+            return None
+
+        # Get item count and card count
+        result = await self._session.execute(
+            select(
+                func.count(LibraryItem.id).label("item_count"),
+                func.coalesce(func.sum(LibraryItem.quantity), 0).label("card_count"),
+            ).where(LibraryItem.deck_id == deck_id)
+        )
+        row = result.one()
+
+        return {
+            "deck_id": str(deck_id),
+            "name": deck.name,
+            "card_count": deck.card_count,  # From denormalized field (trigger-updated)
+            "actual_card_count": row.card_count,  # From actual items
+            "item_count": row.item_count,
+            "location_id": str(deck.location_id) if deck.location_id else None,
+            "is_archived": deck.is_archived,
+        }
