@@ -380,21 +380,21 @@ async def get_deck_items(
         limit=limit,
     )
 
-    # Fetch card names from catalog_item in bulk
+    # Fetch card names and images from catalog_item in bulk
     from library_service.db.models import CatalogItem, LibraryLocation, card_condition_to_string
     from sqlalchemy import select
 
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
 
-    # Fetch all names in a single query
-    card_names: dict[uuid.UUID, str] = {}
+    # Fetch all names and images in a single query
+    card_data: dict[uuid.UUID, tuple[str, str | None]] = {}
     if catalog_ids:
-        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name).where(
+        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name, CatalogItem.image_uri).where(
             CatalogItem.id.in_(catalog_ids)
         )
         card_result = await session.execute(card_stmt)
-        card_names = {row[0]: row[1] for row in card_result}
+        card_data = {row[0]: (row[1], row[2]) for row in card_result}
 
     # Fetch deck's location name if deck has a location
     deck_location_name = None
@@ -405,12 +405,14 @@ async def get_deck_items(
 
     item_responses = []
     for item in items:
+        card_name, image_uri = card_data.get(item.catalog_item_id, ("Unknown Card", None))
         item_responses.append(
             LibraryItemResponse(
                 id=item.id,
                 catalog_item_id=item.catalog_item_id,
                 catalog_card_id=str(item.catalog_item_id),
-                card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
+                card_name=card_name,
+                image_uri=image_uri,
                 quantity=item.quantity,
                 condition=card_condition_to_string(item.condition),
                 language=item.language,

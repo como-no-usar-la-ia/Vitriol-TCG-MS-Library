@@ -36,6 +36,7 @@ class LibraryItemResponse(BaseModel):
     catalog_item_id: uuid.UUID
     catalog_card_id: str  # Same as catalog_item_id but as string for BFF compatibility
     card_name: str  # Card name from catalog_item join
+    image_uri: str | None = None  # Card image URL from catalog_item join
     quantity: int
     condition: str  # Converted from integer enum to string for API compatibility
     language: str
@@ -173,14 +174,17 @@ async def list_library(
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
 
-    # Fetch all names in a single query
+    # Fetch all names and image URIs in a single query
     card_names: dict[uuid.UUID, str] = {}
+    card_images: dict[uuid.UUID, str | None] = {}
     if catalog_ids:
-        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name).where(
+        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name, CatalogItem.image_uri).where(
             CatalogItem.id.in_(catalog_ids)
         )
         card_result = await session.execute(card_stmt)
-        card_names = {row[0]: row[1] for row in card_result}
+        for row in card_result:
+            card_names[row[0]] = row[1]
+            card_images[row[0]] = row[2]
 
     # Collect all location_ids and fetch location names in bulk
     location_ids = {item.location_id for item in items if item.location_id}
@@ -221,6 +225,7 @@ async def list_library(
                 catalog_item_id=item.catalog_item_id,
                 catalog_card_id=str(item.catalog_item_id),
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
+                image_uri=card_images.get(item.catalog_item_id),
                 quantity=item.quantity,
                 condition=card_condition_to_string(item.condition),
                 language=item.language,
@@ -316,9 +321,11 @@ async def create_item(
     from library_service.db.models import CatalogItem, LibraryLocation, Deck
     from sqlalchemy import select
 
-    card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == catalog_item_id)
+    card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == catalog_item_id)
     card_result = await session.execute(card_stmt)
-    card_name = card_result.scalar_one_or_none() or "Unknown Card"
+    card_row = card_result.first()
+    card_name = card_row[0] if card_row else "Unknown Card"
+    image_uri = card_row[1] if card_row else None
 
     # Fetch location name if location_id is set
     location_name = None
@@ -346,6 +353,7 @@ async def create_item(
         catalog_item_id=item.catalog_item_id,
         catalog_card_id=str(item.catalog_item_id),
         card_name=card_name,
+        image_uri=image_uri,
         quantity=item.quantity,
         condition=card_condition_to_string(item.condition),
         language=item.language,
@@ -394,9 +402,11 @@ async def get_item(
     from library_service.db.models import CatalogItem, LibraryLocation, Deck
     from sqlalchemy import select
 
-    card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == item.catalog_item_id)
+    card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
     card_result = await session.execute(card_stmt)
-    card_name = card_result.scalar_one_or_none() or "Unknown Card"
+    card_row = card_result.first()
+    card_name = card_row[0] if card_row else "Unknown Card"
+    image_uri = card_row[1] if card_row else None
 
     # Fetch location name if location_id is set
     location_name = None
@@ -424,6 +434,7 @@ async def get_item(
         catalog_item_id=item.catalog_item_id,
         catalog_card_id=str(item.catalog_item_id),
         card_name=card_name,
+        image_uri=image_uri,
         quantity=item.quantity,
         condition=card_condition_to_string(item.condition),
         language=item.language,
@@ -497,9 +508,11 @@ async def update_item(
         from library_service.db.models import CatalogItem, LibraryLocation, Deck
         from sqlalchemy import select
 
-        card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == item.catalog_item_id)
+        card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
         card_result = await session.execute(card_stmt)
-        card_name = card_result.scalar_one_or_none() or "Unknown Card"
+        card_row = card_result.first()
+        card_name = card_row[0] if card_row else "Unknown Card"
+        image_uri = card_row[1] if card_row else None
 
         # Fetch location name if location_id is set
         location_name = None
@@ -527,6 +540,7 @@ async def update_item(
             catalog_item_id=item.catalog_item_id,
             catalog_card_id=str(item.catalog_item_id),
             card_name=card_name,
+            image_uri=image_uri,
             quantity=item.quantity,
             condition=card_condition_to_string(item.condition),
             language=item.language,
@@ -570,9 +584,11 @@ async def update_item(
     from library_service.db.models import CatalogItem, LibraryLocation, Deck
     from sqlalchemy import select
 
-    card_stmt = select(CatalogItem.canonical_name).where(CatalogItem.id == updated.catalog_item_id)
+    card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == updated.catalog_item_id)
     card_result = await session.execute(card_stmt)
-    card_name = card_result.scalar_one_or_none() or "Unknown Card"
+    card_row = card_result.first()
+    card_name = card_row[0] if card_row else "Unknown Card"
+    image_uri = card_row[1] if card_row else None
 
     # Fetch location name if location_id is set
     location_name = None
@@ -600,6 +616,7 @@ async def update_item(
         catalog_item_id=updated.catalog_item_id,
         catalog_card_id=str(updated.catalog_item_id),
         card_name=card_name,
+        image_uri=image_uri,
         quantity=updated.quantity,
         condition=card_condition_to_string(updated.condition),
         language=updated.language,
@@ -919,14 +936,17 @@ async def get_location_items(
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
 
-    # Fetch all names in a single query
+    # Fetch all names and image URIs in a single query
     card_names: dict[uuid.UUID, str] = {}
+    card_images: dict[uuid.UUID, str | None] = {}
     if catalog_ids:
-        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name).where(
+        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name, CatalogItem.image_uri).where(
             CatalogItem.id.in_(catalog_ids)
         )
         card_result = await session.execute(card_stmt)
-        card_names = {row[0]: row[1] for row in card_result}
+        for row in card_result:
+            card_names[row[0]] = row[1]
+            card_images[row[0]] = row[2]
 
     # Collect all location_ids and fetch location names in bulk
     loc_ids = {item.location_id for item in items if item.location_id}
@@ -967,6 +987,7 @@ async def get_location_items(
                 catalog_item_id=item.catalog_item_id,
                 catalog_card_id=str(item.catalog_item_id),
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
+                image_uri=card_images.get(item.catalog_item_id),
                 quantity=item.quantity,
                 condition=card_condition_to_string(item.condition),
                 language=item.language,
