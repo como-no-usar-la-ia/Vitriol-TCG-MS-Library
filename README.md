@@ -2,6 +2,11 @@
 
 Microservicio para gestionar el inventario personal de cartas de cada usuario.
 
+## Status
+
+**Last Updated:** 2026-02-13
+**Tests:** 123/123 passing (100%)
+
 ## Responsabilidades
 
 - Mantener la colección de cartas de cada usuario (fuente de verdad)
@@ -126,3 +131,9 @@ Ver directorio `docs/` para documentación detallada:
 - `02_API.md` - API endpoints
 - `03_NATS.md` - Integración NATS
 - `04_TESTS.md` - Guía de tests
+- `08_FILTROS_AVANZADOS.md` - Filtros avanzados
+- `09_OBSERVABILIDAD.md` - Observabilidad
+
+---
+
+**Version:** 0.1.0 | **Port:** 8002

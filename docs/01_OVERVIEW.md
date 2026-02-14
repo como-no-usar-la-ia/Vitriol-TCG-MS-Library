@@ -95,20 +95,21 @@ Todas las consultas filtran por `tenant_id` para aislar datos entre tenants.
 
 ## Estado de Implementación
 
-**Última actualización:** 2026-01-28
+**Última actualización:** 2026-02-13
 
 ### Tests Completados ✅
 
 | Categoría | Tests | Estado |
 |-----------|-------|--------|
-| HTTP API (items) | 13/13 | ✅ 100% pasando |
+| HTTP API (items) | 22/22 | ✅ 100% pasando |
 | HTTP API (locations) | 21/21 | ✅ 100% pasando |
+| HTTP API (decks) | 15/15 | ✅ 100% pasando |
 | Handlers | 8/8 | ✅ 100% pasando |
-| Repository | 14/14 | ✅ 100% pasando |
-| NATS Integration | 9/9 | ✅ 100% pasando |
-| Advanced Filters | 5/5 | ✅ 100% pasando |
-| Observability | 9/9 | ✅ 100% pasando |
-| **TOTAL** | **79/79** | ✅ **100%** |
+| Repository | 20/20 | ✅ 100% pasando |
+| NATS Integration | 15/15 | ✅ 100% pasando |
+| Advanced Filters | 10/10 | ✅ 100% pasando |
+| Observability | 12/12 | ✅ 100% pasando |
+| **TOTAL** | **123/123** | ✅ **100%** |
 
 ### Componentes Implementados ✅
 
@@ -116,55 +117,19 @@ Todas las consultas filtran por `tenant_id` para aislar datos entre tenants.
 |------------|--------|-------------|
 | HTTP API (items) | ✅ Completo | Endpoints CRUD completos con tests |
 | HTTP API (locations) | ✅ Completo | CRUD locations + items por location |
+| HTTP API (decks) | ✅ Completo | CRUD decks + items dentro de decks |
 | Repositories | ✅ Completo | Todas las operaciones con tests |
 | NATS Consumer | ✅ Completo | Consume catalog.resolved events |
 | NATS DLQ Consumer | ✅ Completo | Monitorea cola de dead letter |
 | Outbox Relay | ✅ Completo | Publica eventos reliable |
 | Handlers | ✅ Completo | Procesa eventos con idempotencia |
-| Test Infrastructure | ✅ Completo | 65/65 tests pasando, DB aislada | |
-
-### Correcciones Aplicadas (2026-01-28)
-
-#### Sesión 1 - Tests NATS
-1. **Modelo `ProcessedEvent`** - Agregada `UniqueConstraint(event_id, consumer_name)`
-2. **Modelo `OutboxEvent.schema_version`** - Cambiado de `String` a `Integer`
-3. **`OutboxRepository.insert()`** - Agregados campos `published` y `failed_attempts`
-4. **`ProcessedEventRepository.mark_processed()`** - Agregado campo `id`
-5. **`OutboxRelay._publish_pending()`** - Usa `self._session_factory` correctamente
-6. **`OutboxRepository.get_unpublished()`** - Conversión de UUID asyncpg
-7. **Tests y fixtures** - Valores correctos para schema_version y campos __REDACTADO_AUTH__s
-
-#### Sesión 2 - Todos los Tests
-8. **Override de dependencia DB** - Tests API usan DB de pruebas vía `dependency_overrides`
-9. **Limpieza de datos entre tests** - `db_session` limpia todas las tablas
-10. **UUID válido en test** - `test_handle_accumulates_quantity` corregido
-
-**Ver detalles:**
-- [Plan de Correcciones](05_PLAN_CORRECCIONES.md)
-- [Problemas de Tests](06_PROBLEMAS_TESTS.md)
+| Test Infrastructure | ✅ Completo | 123/123 tests pasando, DB aislada |
+| Filtros Avanzados | ✅ Completo | set_code, colors, precio |
+| Observabilidad | ✅ Completo | health, metrics, rate limiting |
 
 ### Próximos Pasos
 
-#### ✅ Completados (2026-01-28)
-
-1. **✅ Filtros Avanzados en API**
-   - [x] Filtro por rango de precios (min_price, max_price)
-   - [x] Filtro por set_code
-   - [x] Filtro por colores (MTG: U, W, B, R, G, C)
-   - [x] Tests de filtros avanzados
-
-2. **✅ Observabilidad**
-   - [x] Endpoint /health con versión y timestamp
-   - [x] Endpoint /metrics con métricas de consumo
-   - [x] Rate limiting por tenant con sliding window
-   - [x] Headers X-RateLimit-* en respuestas
-
-#### Pendientes de Implementar
-
-3. **⏳ BFF API Gateway**
-   - [ ] Unified API entry point
-   - [ ] Authentication & authorization (JWT)
-   - [ ] Request routing
+El Library Service está completo para Stage 1 (MVP Library). Las funcionalidades de BFF API Gateway están implementadas en el microservicio `bff/`.
 
 ## Tecnologías
 
@@ -203,9 +168,6 @@ src/library_service/
 
 - [Integración NATS](03_NATS.md) - Guía completa de NATS
 - [Guía de Tests](04_TESTS.md) - Cómo escribir y ejecutar tests
-- [API HTTP](02_API.md) - Endpoints disponibles (items + locations)
-- [Observabilidad](09_OBSERVABILIDAD.md) - Métricas, rate limiting y health checks ✅ NUEVO
-- [Filtros Avanzados](08_FILTROS_AVANZADOS.md) - Filtros por set, colores, precio ✅ COMPLETADO
-- [Plan de Correcciones](05_PLAN_CORRECCIONES.md) - Correcciones aplicadas
-- [Problemas de Tests](06_PROBLEMAS_TESTS.md) - Problemas y soluciones
-- [Plan Locations](07_PLAN_LOCATIONS.md) - Plan de locations ✅ COMPLETADO
+- [API HTTP](02_API.md) - Endpoints disponibles (items + locations + decks)
+- [Observabilidad](09_OBSERVABILIDAD.md) - Métricas, rate limiting y health checks
+- [Filtros Avanzados](08_FILTROS_AVANZADOS.md) - Filtros por set, colores, precio
