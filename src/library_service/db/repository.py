@@ -917,12 +917,33 @@ class LibraryRepository:
             deck_id: Deck UUID
 
         Returns:
-            Deck instance or None
+            Deck instance with card_count calculated from actual items, or None
         """
-        result = await self._session.execute(
-            select(Deck).where(Deck.id == deck_id)
+        # Subquery to calculate actual card_count
+        card_count_subquery = (
+            select(
+                LibraryItem.deck_id,
+                func.coalesce(func.sum(LibraryItem.quantity), 0).label("actual_card_count")
+            )
+            .where(LibraryItem.deck_id == deck_id)
+            .group_by(LibraryItem.deck_id)
+            .subquery()
         )
-        return result.scalar_one_or_none()
+
+        result = await self._session.execute(
+            select(Deck, func.coalesce(card_count_subquery.c.actual_card_count, 0).label("actual_card_count"))
+            .outerjoin(card_count_subquery, Deck.id == card_count_subquery.c.deck_id)
+            .where(Deck.id == deck_id)
+        )
+
+        row = result.first()
+        if row is None:
+            return None
+
+        deck = row[0]
+        actual_count = row[1]
+        deck.card_count = actual_count
+        return deck
 
     async def get_decks_by_user(
         self,
@@ -946,7 +967,7 @@ class LibraryRepository:
             include_archived: If True, include archived decks
 
         Returns:
-            List of Deck instances
+            List of Deck instances with card_count calculated from actual items
         """
         conditions = [
             Deck.tenant_id == tenant_id,
@@ -963,12 +984,35 @@ class LibraryRepository:
         if not include_archived and is_archived is not None:
             conditions.append(Deck.is_archived == is_archived)
 
+        # Subquery to calculate actual card_count from library items
+        card_count_subquery = (
+            select(
+                LibraryItem.deck_id,
+                func.coalesce(func.sum(LibraryItem.quantity), 0).label("actual_card_count")
+            )
+            .where(LibraryItem.deck_id.isnot(None))
+            .group_by(LibraryItem.deck_id)
+            .subquery()
+        )
+
+        # Query with left join to get card counts
         result = await self._session.execute(
-            select(Deck)
+            select(Deck, func.coalesce(card_count_subquery.c.actual_card_count, 0).label("actual_card_count"))
+            .outerjoin(card_count_subquery, Deck.id == card_count_subquery.c.deck_id)
             .where(and_(*conditions))
             .order_by(desc(Deck.updated_at))
         )
-        return list(result.scalars().all())
+
+        # Update card_count on each deck object with the calculated value
+        decks = []
+        for row in result:
+            deck = row[0]
+            actual_count = row[1]
+            # Update the denormalized field with actual count
+            deck.card_count = actual_count
+            decks.append(deck)
+
+        return decks
 
     async def update_deck(
         self,
