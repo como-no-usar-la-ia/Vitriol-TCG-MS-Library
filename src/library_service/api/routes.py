@@ -248,6 +248,98 @@ async def list_library(
     )
 
 
+class CanonicalNamesRequest(BaseModel):
+    """Request to get library items by canonical names (for semantic search)."""
+
+    canonical_names: list[str] = Field(..., min_length=1, description="List of canonical card names")
+
+
+@router.post("/items/by-canonical-names")
+async def get_items_by_canonical_names(
+    request: CanonicalNamesRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> dict:
+    """Get user's library items filtered by a list of canonical names.
+
+    Used by semantic search to find which cards from vector search
+    results the user actually owns. Returns all printings grouped
+    by canonical_name.
+    """
+    from library_service.db.models import CatalogItem, LibraryItem, LibraryLocation, Deck
+    from sqlalchemy import select
+
+    # Get or create library to get library_id
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Query: library items for this user where canonical_name is in the list
+    stmt = (
+        select(
+            LibraryItem,
+            CatalogItem.canonical_name,
+            CatalogItem.set_code,
+            CatalogItem.set_name,
+            CatalogItem.collector_number,
+            CatalogItem.rarity,
+            CatalogItem.image_uri,
+        )
+        .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
+        .where(
+            LibraryItem.library_id == library.id,
+            CatalogItem.canonical_name.in_(request.canonical_names),
+        )
+        .order_by(CatalogItem.canonical_name, LibraryItem.created_at)
+    )
+
+    result = await session.execute(stmt)
+    rows = result.all()
+
+    # Collect location and deck ids for bulk name lookup
+    location_ids = {row[0].location_id for row in rows if row[0].location_id}
+    deck_ids = {row[0].deck_id for row in rows if row[0].deck_id}
+
+    location_names: dict = {}
+    deck_names: dict = {}
+
+    if location_ids:
+        loc_stmt = select(LibraryLocation.id, LibraryLocation.name).where(
+            LibraryLocation.id.in_(location_ids)
+        )
+        loc_result = await session.execute(loc_stmt)
+        location_names = {r[0]: r[1] for r in loc_result}
+
+    if deck_ids:
+        deck_stmt = select(Deck.id, Deck.name).where(Deck.id.in_(deck_ids))
+        deck_result = await session.execute(deck_stmt)
+        deck_names = {r[0]: r[1] for r in deck_result}
+
+    items_data = []
+    for item, canonical_name, set_code, set_name, collector_number, rarity, image_uri in rows:
+        items_data.append({
+            "id": str(item.id),
+            "catalog_card_id": str(item.catalog_item_id),
+            "canonical_name": canonical_name,
+            "set_code": set_code,
+            "set_name": set_name,
+            "collector_number": collector_number,
+            "rarity": rarity,
+            "quantity": item.quantity,
+            "condition": card_condition_to_string(item.condition),
+            "is_foil": item.is_foil,
+            "location_id": str(item.location_id) if item.location_id else None,
+            "location_name": location_names.get(item.location_id) if item.location_id else None,
+            "deck_id": str(item.deck_id) if item.deck_id else None,
+            "deck_name": deck_names.get(item.deck_id) if item.deck_id else None,
+            "image_uri": image_uri,
+            "created_at": item.created_at.isoformat() if item.created_at else "",
+            "updated_at": item.updated_at.isoformat() if item.updated_at else "",
+        })
+
+    return {"items": items_data}
+
+
 @router.get("/stats", response_model=LibraryStatsResponse)
 async def get_library_stats(
     session: DbSession,
