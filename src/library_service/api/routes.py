@@ -340,6 +340,34 @@ async def get_items_by_canonical_names(
     return {"items": items_data}
 
 
+@router.get("/items/catalog-ids")
+async def get_catalog_ids(
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> dict:
+    """Get distinct catalog_item_ids from the user's library.
+
+    Lightweight endpoint for semantic search: returns only the UUIDs
+    of catalog items the user owns, without any card metadata.
+    """
+    from library_service.db.models import LibraryItem
+    from sqlalchemy import select
+
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    stmt = (
+        select(LibraryItem.catalog_item_id)
+        .where(LibraryItem.library_id == library.id)
+        .distinct()
+    )
+    result = await session.execute(stmt)
+    ids = [str(row[0]) for row in result.all()]
+
+    return {"catalog_item_ids": ids}
+
+
 @router.get("/stats", response_model=LibraryStatsResponse)
 async def get_library_stats(
     session: DbSession,
