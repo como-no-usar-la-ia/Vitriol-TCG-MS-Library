@@ -39,6 +39,14 @@ async def lifespan(app: FastAPI):
     await wait_for_db()
     logger.info("Database ready")
 
+    # Setup database metrics
+    from library_service.database import get_engine
+    from mtcg_common.db_metrics import setup_db_metrics
+
+    engine = get_engine()
+    setup_db_metrics(engine, db_name="library")
+    logger.info("Database metrics initialized")
+
     # Initialize metrics info
     from mtcg_common.metrics import init_metrics
 

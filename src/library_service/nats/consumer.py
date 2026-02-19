@@ -11,6 +11,7 @@ from library_service.api.metrics import ConsumerMetrics, get_metrics_registry
 from library_service.config import get_settings
 from library_service.database import get_session_factory
 from library_service.nats.handlers import CatalogResolvedHandler, CONSUMER_NAME
+from mtcg_common.metrics import NATSMessageTracker
 
 logger = logging.getLogger(__name__)
 
@@ -135,21 +136,25 @@ class CatalogResolvedConsumer:
         Args:
             msg: NATS message
         """
-        async with get_session_factory()() as session:
-            try:
-                handler = CatalogResolvedHandler(session)
-                await handler.handle(msg.data)
-                await session.commit()
-                await msg.ack()
-                self._messages_processed += 1
-                self._last_processed_at = datetime.now(timezone.utc)
-                logger.debug("Message processed and acknowledged")
-            except Exception as e:
-                self._messages_failed += 1
-                logger.exception(f"Error processing message: {e}")
-                await session.rollback()
-                # Negative acknowledgment with delay for retry
-                await msg.nak(delay=5)
+        subject = msg.subject or SUBJECT
+        with NATSMessageTracker("library", self._consumer_name, subject) as tracker:
+            async with get_session_factory()() as session:
+                try:
+                    handler = CatalogResolvedHandler(session)
+                    await handler.handle(msg.data)
+                    await session.commit()
+                    await msg.ack()
+                    tracker.success()
+                    self._messages_processed += 1
+                    self._last_processed_at = datetime.now(timezone.utc)
+                    logger.debug("Message processed and acknowledged")
+                except Exception as e:
+                    self._messages_failed += 1
+                    tracker.error()
+                    logger.exception(f"Error processing message: {e}")
+                    await session.rollback()
+                    # Negative acknowledgment with delay for retry
+                    await msg.nak(delay=5)
 
     def _get_message_timestamp(self, msg) -> datetime:
         """Extract timestamp from message metadata.
