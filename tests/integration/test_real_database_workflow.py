@@ -573,13 +573,13 @@ async def test_library_data_isolation_by_tenant(
     # Create tenants in database first
     from sqlalchemy import text
     await integration_db_session.execute(text("""
-        INSERT INTO tenant (id, code, name)
-        VALUES (:tid, :code, :name)
+        INSERT INTO tenant (id, code, name, is_active)
+        VALUES (:tid, :code, :name, true)
         ON CONFLICT (id) DO NOTHING
     """), {"tid": str(tenant1_id), "code": f"iso1-{tenant1_id.hex[:8]}", "name": "Isolation Tenant 1"})
     await integration_db_session.execute(text("""
-        INSERT INTO tenant (id, code, name)
-        VALUES (:tid, :code, :name)
+        INSERT INTO tenant (id, code, name, is_active)
+        VALUES (:tid, :code, :name, true)
         ON CONFLICT (id) DO NOTHING
     """), {"tid": str(tenant2_id), "code": f"iso2-{tenant2_id.hex[:8]}", "name": "Isolation Tenant 2"})
     await integration_db_session.commit()

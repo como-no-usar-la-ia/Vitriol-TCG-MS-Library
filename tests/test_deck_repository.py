@@ -127,8 +127,8 @@ class TestDeckRepository:
         # Create a unique game ID for this test to ensure isolation
         unique_game_id = uuid.uuid4()
         await db_session.execute(text("""
-            INSERT INTO game (id, code, name)
-            VALUES (:id, :code, :name)
+            INSERT INTO game (id, code, name, is_active, created_at, updated_at)
+            VALUES (:id, :code, :name, true, NOW(), NOW())
             ON CONFLICT (code) DO NOTHING
         """), {"id": str(unique_game_id), "code": f"filter-test-{unique_game_id.hex[:8]}", "name": "Filter Test Game"})
 
@@ -143,8 +143,8 @@ class TestDeckRepository:
         # Create another game and deck
         other_game_id = uuid.uuid4()
         await db_session.execute(text("""
-            INSERT INTO game (id, code, name)
-            VALUES (:id, :code, :name)
+            INSERT INTO game (id, code, name, is_active, created_at, updated_at)
+            VALUES (:id, :code, :name, true, NOW(), NOW())
             ON CONFLICT (code) DO NOTHING
         """), {"id": str(other_game_id), "code": f"test-game-{other_game_id.hex[:8]}", "name": "Test Game"})
 

@@ -110,10 +110,10 @@ async def integration_tenant_id(
     )
     if result.first() is None:
         await integration_db_session.execute(text("""
-            INSERT INTO tenant (id, code, name)
-            VALUES (:tid, :code, :name)
+            INSERT INTO tenant (id, code, name, is_active)
+            VALUES (:tid, :code, :name, true)
             ON CONFLICT (id) DO NOTHING
-        """), {"tid": str(tenant_id), "code": "integration-test", "name": "Integration Test Tenant"})
+        """), {"tid": str(tenant_id), "code": "library-integration-test", "name": "Library Integration Test Tenant"})
         await integration_db_session.commit()
 
     return tenant_id

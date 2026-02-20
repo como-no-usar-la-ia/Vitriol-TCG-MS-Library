@@ -43,7 +43,7 @@ TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
     "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test"
 )
-TEST_NATS_URL = os.environ.get("TEST_NATS_URL", "__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222")
+TEST_NATS_URL = os.environ.get("TEST_NATS_URL", "__REDACTADO_NATS_USER_PASS__//localhost:4223")
 
 
 @pytest.fixture(scope="session")
@@ -76,27 +76,18 @@ async def test_engine(test_settings: Settings):
         poolclass=NullPool,
     )
 
-    # Create tables
+    # Create tables using SQLAlchemy metadata
+    # The test database (mtcg_test) is separate from the main DB (mtcg)
+    # Since catalog_service is installed, its models will be registered
+    # with the same Base.metadata and created automatically
     async with engine.begin() as conn:
-        # Enable uuid-ossp extension for uuid_generate_v4()
+        # Enable required extensions
         from sqlalchemy import text
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\""))
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"vector\""))
 
-        # Note: ENUMs no longer used after migration 23 - using SMALLINT instead
-
-        # Create tenant table (needed by user_library)
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS tenant (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                code VARCHAR(50) NOT NULL UNIQUE,
-                name VARCHAR(200) NOT NULL,
-                is_active BOOLEAN DEFAULT true,
-                settings JSONB DEFAULT '{}',
-                created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-            )
-        """))
-
+        # Create all tables from the unified metadata
+        # This includes library models + catalog models (if catalog is installed)
         await conn.run_sync(Base.metadata.create_all)
 
         # Drop cross-service FK constraints that don't apply in unit tests
@@ -105,52 +96,6 @@ async def test_engine(test_settings: Settings):
             ALTER TABLE library_item
             DROP CONSTRAINT IF EXISTS library_item_catalog_item_id_fkey
         """))
-
-        # Create minimal catalog tables for advanced filter tests
-        # Only if catalog service is available
-        if catalog_available():
-            from catalog_service.db.models import Game, CatalogItem
-            from sqlalchemy import text
-
-            # Create Game table
-            await conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS game (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    code VARCHAR(50) NOT NULL UNIQUE,
-                    name VARCHAR(255) NOT NULL,
-                    is_active BOOLEAN DEFAULT true,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-            """))
-
-            # Create CatalogItem table (minimal version without FK constraints)
-            await conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS catalog_item (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    game_id UUID NOT NULL,
-                    canonical_name VARCHAR(300) NOT NULL,
-                    set_code VARCHAR(20) NOT NULL,
-                    collector_number VARCHAR(20) NOT NULL,
-                    rarity VARCHAR(20),
-                    type_line VARCHAR(300),
-                    oracle_text TEXT,
-                    mana_cost VARCHAR(100),
-                    cmc NUMERIC(10, 2),
-                    attributes JSONB DEFAULT '{}',
-                    image_uri TEXT,
-                    image_uri_small TEXT,
-                    released_at DATE,
-                    is_reprint BOOLEAN DEFAULT false,
-                    is_digital BOOLEAN DEFAULT false,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-            """))
-
-            # Create indexes for filters
-            await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_catalog_set_code ON catalog_item(set_code)"))
-            await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_catalog_game_id ON catalog_item(game_id)"))
 
     yield engine
 
@@ -207,8 +152,8 @@ async def sample_library(db_session: AsyncSession) -> UserLibrary:
     # Create a tenant first (required by FK)
     tenant_id = uuid.uuid4()
     await db_session.execute(text("""
-        INSERT INTO tenant (id, code, name)
-        VALUES (:tid, :code, :name)
+        INSERT INTO tenant (id, code, name, is_active)
+        VALUES (:tid, :code, :name, true)
     """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
 
     library = UserLibrary(
@@ -231,8 +176,8 @@ async def sample_tenant(db_session: AsyncSession) -> uuid.UUID:
 
     tenant_id = uuid.uuid4()
     await db_session.execute(text("""
-        INSERT INTO tenant (id, code, name)
-        VALUES (:tid, :code, :name)
+        INSERT INTO tenant (id, code, name, is_active)
+        VALUES (:tid, :code, :name, true)
         ON CONFLICT (id) DO NOTHING
     """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
 
@@ -313,8 +258,8 @@ async def test_game(db_session: AsyncSession):
     # Create if not exists
     game_id = uuid.uuid4()
     await db_session.execute(text("""
-        INSERT INTO game (id, code, name)
-        VALUES (:gid, :code, :name)
+        INSERT INTO game (id, code, name, is_active, created_at, updated_at)
+        VALUES (:gid, :code, :name, true, NOW(), NOW())
         ON CONFLICT (code) DO NOTHING
     """), {"gid": str(game_id), "code": "mtg", "name": "Magic: The Gathering"})
     return game_id
@@ -450,8 +395,8 @@ async def ensure_test_tenant(db_session: AsyncSession) -> uuid.UUID:
     )
     if result.first() is None:
         await db_session.execute(text("""
-            INSERT INTO tenant (id, code, name)
-            VALUES (:tid, :code, :name)
+            INSERT INTO tenant (id, code, name, is_active)
+            VALUES (:tid, :code, :name, true)
             ON CONFLICT (id) DO NOTHING
         """), {"tid": str(tenant_id), "code": "test-tenant", "name": "Test Tenant"})
         await db_session.commit()

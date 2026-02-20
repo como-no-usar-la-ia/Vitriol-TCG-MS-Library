@@ -4,16 +4,18 @@ These tests verify the complete message flow through NATS JetStream
 using a real NATS server (not mocks).
 
 Requirements:
-- NATS server running on localhost:4222
+- NATS server running (use `make test-infra` to start isolated test NATS)
 - Catalog Service running (or events can be manually published)
 - Streams already created (S_EVT, S_CMD, S_SYS, S_DLQ)
 
 Run with:
+    make test-infra  # Start test NATS
     pytest tests/integration/test_nats_real.py -v
 """
 
 import asyncio
 import json
+import os
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -35,6 +37,9 @@ from mtcg_common_tests import (
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration
 
+# NATS URL for tests (isolated test NATS on port 4223)
+TEST_NATS_URL = os.environ.get("TEST_NATS_URL", "__REDACTADO_NATS_USER_PASS__//localhost:4223")
+
 
 # ================================================================================
 # Fixtures
@@ -45,7 +50,7 @@ async def verify_nats():
     """Verify NATS is running before starting tests."""
     try:
         nc = NATSClient()
-        await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222"], connect_timeout=2)
+        await nc.connect(servers=[TEST_NATS_URL], connect_timeout=2)
         await nc.close()
     except Exception as e:
         pytest.skip(f"NATS not available: {e}")
@@ -55,7 +60,7 @@ async def verify_nats():
 async def nats_streams(verify_nats):
     """Ensure NATS streams are created."""
     nc = NATSClient()
-    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222"])
+    await nc.connect(servers=[TEST_NATS_URL])
     js = nc.jetstream()
 
     # Create S_EVT stream if not exists
@@ -77,7 +82,7 @@ async def nats_streams(verify_nats):
 async def nats_client(nats_streams):
     """Create NATS client for each test."""
     nc = NATSClient()
-    await nc.connect(servers=["__REDACTADO_NATS_USER_PASS__//mtcg:__REDACTADO_NATS_PASSWORD__@localhost:4222"])
+    await nc.connect(servers=[TEST_NATS_URL])
     yield nc
     await nc.close()
 
@@ -132,11 +137,11 @@ async def test_catalog_item(integration_db_session):
                 INSERT INTO catalog_item (
                     id, game_id, canonical_name, set_code, collector_number,
                     rarity, type_line, oracle_text, mana_cost, cmc,
-                    image_uri, set_name, price_usd, price_usd_foil
+                    attributes, image_uri, is_reprint, is_digital, created_at, updated_at
                 ) VALUES (
                     :id, :game_id, :name, :set_code, :collector_number,
                     :rarity, :type_line, :oracle_text, :mana_cost, :cmc,
-                    :image_uri, :set_name, :price_usd, :price_usd_foil
+                    :attributes, :image_uri, :is_reprint, :is_digital, NOW(), NOW()
                 )
             """),
             {
@@ -150,10 +155,10 @@ async def test_catalog_item(integration_db_session):
                 "oracle_text": "Deal 3 damage to any target.",
                 "mana_cost": "{R}",
                 "cmc": 1.0,
+                "attributes": "{}",
                 "image_uri": "https://example.com/test.jpg",
-                "set_name": "Test Set",
-                "price_usd": 100,
-                "price_usd_foil": 500,
+                "is_reprint": False,
+                "is_digital": False,
             },
         )
         await integration_db_session.commit()

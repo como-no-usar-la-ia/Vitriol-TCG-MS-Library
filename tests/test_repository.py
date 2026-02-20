@@ -20,8 +20,8 @@ async def test_get_or_create_library_creates_new(db_session: AsyncSession) -> No
     # Create a tenant first
     tenant_id = uuid.uuid4()
     await db_session.execute(text("""
-        INSERT INTO tenant (id, code, name)
-        VALUES (:tid, :code, :name)
+        INSERT INTO tenant (id, code, name, is_active)
+        VALUES (:tid, :code, :name, true)
     """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
 
     library = await repo.get_or_create_library(
