@@ -381,7 +381,7 @@ async def get_deck_items(
     )
 
     # Fetch card names and images from catalog_item in bulk
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryLocation, card_condition_to_string
     from sqlalchemy import select
 

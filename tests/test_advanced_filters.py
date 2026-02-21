@@ -14,7 +14,7 @@ from .conftest import catalog_required
 async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by set code."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -87,7 +87,7 @@ async def test_filter_by_set_code(http_client: AsyncClient, db_session, ensure_t
 async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by color identity."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -176,7 +176,7 @@ async def test_filter_by_colors(http_client: AsyncClient, db_session, ensure_tes
 async def test_filter_by_price_range(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering by price range."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant
@@ -293,7 +293,7 @@ async def test_filter_invalid_color(http_client: AsyncClient, ensure_test_tenant
 async def test_combined_filters(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test combining multiple filters."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
 
     # Create library using tenant from ensure_test_tenant fixture
     tenant_id = ensure_test_tenant

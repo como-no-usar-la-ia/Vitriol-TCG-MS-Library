@@ -76,26 +76,9 @@ async def test_engine(test_settings: Settings):
         poolclass=NullPool,
     )
 
-    # Create tables using SQLAlchemy metadata
-    # The test database (mtcg_test) is separate from the main DB (mtcg)
-    # Since catalog_service is installed, its models will be registered
-    # with the same Base.metadata and created automatically
-    async with engine.begin() as conn:
-        # Enable required extensions
-        from sqlalchemy import text
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\""))
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS \"vector\""))
-
-        # Create all tables from the unified metadata
-        # This includes library models + catalog models (if catalog is installed)
-        await conn.run_sync(Base.metadata.create_all)
-
-        # Drop cross-service FK constraints that don't apply in unit tests
-        # (library_item.catalog_item_id → catalog_item is a cross-service concern)
-        await conn.execute(text("""
-            ALTER TABLE library_item
-            DROP CONSTRAINT IF EXISTS library_item_catalog_item_id_fkey
-        """))
+    # Schema is managed by Alembic migrations, not by tests
+    # The test database (mtcg_test) should be synchronized via: make alembic-upgrade-test
+    # Tests only clean up data, not schema
 
     yield engine
 

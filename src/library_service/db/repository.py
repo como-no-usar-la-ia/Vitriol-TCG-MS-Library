@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 # Import CatalogItem for joins - shared database
 try:
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
 except ImportError:
     # Fallback for when catalog service is not installed
     CatalogItem = None

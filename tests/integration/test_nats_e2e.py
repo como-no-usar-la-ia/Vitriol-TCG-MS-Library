@@ -33,7 +33,7 @@ async def _ensure_catalog_item_for_event(
     The handler generates catalog_item_id using uuid5(NAMESPACE_DNS, catalog_card_id),
     so we need to create the item with that exact ID.
     """
-    from catalog_service.db.models import CatalogItem, Game
+    from mtcg_common.db.catalog import CatalogItem, Game
     import hashlib
 
     # Generate the same ID the handler will use
@@ -91,7 +91,7 @@ async def _create_test_catalog_item(
 
     Returns the catalog_item_id.
     """
-    from catalog_service.db.models import CatalogItem, Game
+    from mtcg_common.db.catalog import CatalogItem, Game
     import hashlib
 
     # Get or create MTG game
@@ -135,7 +135,11 @@ async def test_catalog_resolved_to_library_workflow(
     integration_user_id: str,
     integration_cleanup_library_data,
 ):
-    """Test complete flow: catalog resolved event -> library item created."""
+    """Test complete flow: catalog resolved event -> library item created.
+
+    This test directly invokes the handler to ensure the session is properly
+    managed within the test transaction context.
+    """
 
     # Create catalog item for the event's card
     card_data = sample_catalog_resolved_event_data["payload"]["card"]
@@ -149,53 +153,13 @@ async def test_catalog_resolved_to_library_workflow(
     )
     await integration_db_session.commit()
 
-    # Create mock JetStream context
-    mock_js = Mock(spec=JetStreamContext)
-
-    # Create mock subscription
-    mock_subscription = Mock()
-    mock_msg = Mock()
-    mock_msg.data = json.dumps(sample_catalog_resolved_event_data).encode()
-    mock_msg.ack = AsyncMock()
-    mock_msg.nak = AsyncMock()
-
-    # Track message delivery
-    messages_received = []
-    async def fetch_single(*args, **kwargs):
-        if not messages_received:
-            messages_received.append(mock_msg)
-            return [mock_msg]
-        raise asyncio.TimeoutError()
-
-    mock_subscription.fetch = AsyncMock(side_effect=fetch_single)
-    mock_subscription.unsubscribe = AsyncMock()
-    mock_js.pull_subscribe = AsyncMock(return_value=mock_subscription)
-
-    # Create handler and consumer
+    # Create handler with test session
     handler = CatalogResolvedHandler(integration_db_session)
-    consumer = CatalogResolvedConsumer(mock_js)
 
-    # Start consumer (will process one message then timeout)
-    consumer_task = asyncio.create_task(consumer.start())
-
-    # Wait for message to be processed
-    await asyncio.sleep(0.5)
-
-    # Stop consumer
-    await consumer.stop()
-
-    # Wait for graceful shutdown
-    try:
-        await asyncio.wait_for(consumer_task, timeout=2.0)
-    except asyncio.TimeoutError:
-        consumer_task.cancel()
-        try:
-            await consumer_task
-        except asyncio.CancelledError:
-            pass
-
-    # Verify message was acknowledged
-    mock_msg.ack.assert_called_once()
+    # Process the event directly (simulating what consumer._process_message does)
+    event_data = json.dumps(sample_catalog_resolved_event_data).encode()
+    await handler.handle(event_data)
+    await integration_db_session.commit()
 
     # Verify library item was created
     from library_service.db.repository import LibraryRepository

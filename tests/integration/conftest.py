@@ -20,7 +20,7 @@ from library_service.db.models import Base
 # Integration test database URL
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
-    "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg"
+    "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test"
 )
 
 
@@ -67,9 +67,7 @@ async def integration_engine():
         poolclass=NullPool,
     )
 
-    # Ensure all tables exist
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Schema is managed by Alembic migrations, not by tests
 
     yield engine
 

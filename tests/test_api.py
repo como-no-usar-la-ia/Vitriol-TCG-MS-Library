@@ -292,7 +292,7 @@ async def test_get_library_stats(http_client: AsyncClient, db_session, ensure_te
 async def test_search_items(http_client: AsyncClient, db_session, ensure_test_tenant, test_game) -> None:
     """Test searching items by name."""
     from library_service.db.models import UserLibrary, LibraryItem
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import text
 
     # Create library using test tenant

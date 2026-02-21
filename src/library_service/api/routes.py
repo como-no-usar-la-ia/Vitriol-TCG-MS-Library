@@ -168,7 +168,7 @@ async def list_library(
     )
 
     # Fetch card names from catalog_item in bulk
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
 
@@ -268,7 +268,7 @@ async def get_items_by_canonical_names(
     results the user actually owns. Returns all printings grouped
     by canonical_name.
     """
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryItem, LibraryLocation, Deck
     from sqlalchemy import select
 
@@ -440,7 +440,7 @@ async def create_item(
     logger.info(f"Created item {item.id} via API: {request.catalog_card_id}")
 
     # Fetch card name from catalog_item and location name
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
 
@@ -522,7 +522,7 @@ async def get_item(
         )
 
     # Fetch card name from catalog_item and location name
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
 
@@ -629,7 +629,7 @@ async def update_item(
     if not delta:
         # No changes - return current item
         # Fetch card name from catalog_item and location name
-        from catalog_service.db.models import CatalogItem
+        from mtcg_common.db.catalog import CatalogItem
         from library_service.db.models import LibraryLocation, Deck
         from sqlalchemy import select
 
@@ -706,7 +706,7 @@ async def update_item(
     logger.info(f"Updated item {item.id} via API: {delta}")
 
     # Fetch card name from catalog_item and location name
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
 
@@ -1056,7 +1056,7 @@ async def get_location_items(
     )
 
     # Fetch card names from catalog_item in bulk
-    from catalog_service.db.models import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem
     from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
 

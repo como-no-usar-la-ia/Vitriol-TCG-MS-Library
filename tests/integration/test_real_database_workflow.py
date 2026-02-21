@@ -29,7 +29,7 @@ async def _ensure_catalog_item_for_event(
     The handler generates catalog_item_id using uuid5(NAMESPACE_DNS, catalog_card_id),
     so we need to create the item with that exact ID.
     """
-    from catalog_service.db.models import CatalogItem, Game
+    from mtcg_common.db.catalog import CatalogItem, Game
     import hashlib
 
     # Generate the same ID the handler will use
@@ -89,7 +89,7 @@ async def _create_test_catalog_item(
 
     Returns the catalog_item_id.
     """
-    from catalog_service.db.models import CatalogItem, Game
+    from mtcg_common.db.catalog import CatalogItem, Game
 
     # Get or create MTG game
     result = await session.execute(
