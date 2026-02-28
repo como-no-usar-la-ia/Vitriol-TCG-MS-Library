@@ -1019,7 +1019,7 @@ class LibraryRepository:
         deck_id: uuid.UUID,
         name: str | None = None,
         description: str | None = None,
-        location_id: uuid.UUID | None = None,
+        location_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[assignment]
         format_id: uuid.UUID | None = None,
         is_archived: bool | None = None,
     ) -> Deck | None:
@@ -1029,7 +1029,7 @@ class LibraryRepository:
             deck_id: Deck UUID
             name: New name
             description: New description
-            location_id: New location (or None to unset)
+            location_id: New location (or None to unset, Ellipsis to not change)
             format_id: New format
             is_archived: Archive/unarchive
 
@@ -1044,8 +1044,8 @@ class LibraryRepository:
             deck.name = name
         if description is not None:
             deck.description = description
-        if location_id != ...:  # Allow setting to None explicitly
-            deck.location_id = location_id
+        if location_id is not ...:  # Allow setting to None explicitly
+            deck.location_id = location_id  # type: ignore[assignment]
         if format_id is not None:
             deck.format_id = format_id
         if is_archived is not None:
