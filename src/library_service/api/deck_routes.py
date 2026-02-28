@@ -10,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from library_service.api.dependencies import DbSession, TenantId, UserId
 from library_service.api.routes import LibraryItemResponse, LibraryListResponse
 from library_service.db.repository import LibraryRepository
+from library_service.deckbuilder import (
+    DeckValidator,
+    DeckAnalyzer,
+    DeckSuggester,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -477,6 +482,312 @@ async def get_deck_stats(
 
     stats = await repo.get_deck_stats(deck_id)
     return DeckStatsResponse(**stats)
+
+
+# ========================================
+# Deckbuilder Endpoints
+# ========================================
+
+
+class ValidationIssueResponse(BaseModel):
+    """Validation issue response."""
+
+    severity: str
+    code: str
+    message: str
+    details: dict = {}
+
+
+class ValidateDeckResponse(BaseModel):
+    """Deck validation response."""
+
+    deck_id: str
+    is_valid: bool
+    format_name: str
+    issues: list[ValidationIssueResponse]
+    total_cards: int
+    unique_cards: int
+    commander: str | None = None
+    stats: dict = {}
+
+
+class ManaCurvePointResponse(BaseModel):
+    """Mana curve point."""
+
+    cmc: int
+    count: int
+    cards: list[str] = []
+
+
+class ColorDistributionResponse(BaseModel):
+    """Color distribution."""
+
+    color: str
+    count: int
+    percentage: float
+    symbols: str
+
+
+class TypeDistributionResponse(BaseModel):
+    """Type distribution."""
+
+    type_name: str
+    count: int
+    percentage: float
+
+
+class AnalyzeDeckResponse(BaseModel):
+    """Deck analysis response."""
+
+    deck_id: str
+    deck_name: str
+    total_cards: int
+    unique_cards: int
+    mana_curve: list[ManaCurvePointResponse]
+    average_cmc: float
+    color_distribution: list[ColorDistributionResponse]
+    color_identity: list[str]
+    type_distribution: list[TypeDistributionResponse]
+    estimated_price_usd: float | None = None
+    commander: str | None = None
+    land_count: int = 0
+    creature_count: int = 0
+    spell_count: int = 0
+    non_land_permanents: int = 0
+
+
+class SuggestedCardResponse(BaseModel):
+    """Suggested card."""
+
+    card_name: str
+    catalog_item_id: str
+    reason: str
+    relevance_score: float
+    type_line: str | None = None
+    mana_cost: str | None = None
+    image_uri: str | None = None
+
+
+class SuggestDeckResponse(BaseModel):
+    """Deck suggestions response."""
+
+    deck_id: str
+    deck_name: str
+    current_card_count: int
+    suggestions: list[SuggestedCardResponse]
+    mana_curve_suggestions: list[SuggestedCardResponse] = []
+    color_balance_suggestions: list[SuggestedCardResponse] = []
+    archetype_suggestions: list[SuggestedCardResponse] = []
+
+
+@router.post("/{deck_id}/validate", response_model=ValidateDeckResponse)
+async def validate_deck(
+    deck_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+    format_name: str | None = Query(None, description="Format to validate against (uses deck format if None)"),
+) -> ValidateDeckResponse:
+    """Validate a deck against format rules.
+
+    Checks deck size, card copies, banned/restricted lists.
+
+    Args:
+        deck_id: Deck UUID
+        session: Database session
+        tenant_id: Tenant ID
+        user_id: User ID
+        format_name: Format to validate against (optional)
+
+    Returns:
+        Validation result with is_valid, issues, and stats
+
+    Raises:
+        404: Deck not found
+    """
+    # Verify ownership
+    repo = LibraryRepository(session)
+    deck = await repo.get_deck(deck_id)
+
+    if deck is None or str(deck.tenant_id) != str(tenant_id) or deck.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deck {deck_id} not found",
+        )
+
+    # Run validation
+    validator = DeckValidator(session)
+    result = await validator.validate(deck_id, format_name)
+
+    return ValidateDeckResponse(
+        deck_id=str(deck_id),
+        is_valid=result.is_valid,
+        format_name=result.format_name,
+        issues=[
+            ValidationIssueResponse(
+                severity=i.severity,
+                code=i.code,
+                message=i.message,
+                details=i.details,
+            )
+            for i in result.issues
+        ],
+        total_cards=result.total_cards,
+        unique_cards=result.unique_cards,
+        commander=result.commander,
+        stats=result.stats,
+    )
+
+
+@router.get("/{deck_id}/analyze", response_model=AnalyzeDeckResponse)
+async def analyze_deck(
+    deck_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> AnalyzeDeckResponse:
+    """Analyze deck composition and statistics.
+
+    Provides mana curve, color distribution, type breakdown.
+
+    Args:
+        deck_id: Deck UUID
+        session: Database session
+        tenant_id: Tenant ID
+        user_id: User ID
+
+    Returns:
+        Complete deck analysis
+
+    Raises:
+        404: Deck not found
+    """
+    # Verify ownership
+    repo = LibraryRepository(session)
+    deck = await repo.get_deck(deck_id)
+
+    if deck is None or str(deck.tenant_id) != str(tenant_id) or deck.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deck {deck_id} not found",
+        )
+
+    # Run analysis
+    analyzer = DeckAnalyzer(session)
+    result = await analyzer.analyze(deck_id)
+
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deck {deck_id} analysis failed",
+        )
+
+    return AnalyzeDeckResponse(
+        deck_id=result.deck_id,
+        deck_name=result.deck_name,
+        total_cards=result.total_cards,
+        unique_cards=result.unique_cards,
+        mana_curve=[
+            ManaCurvePointResponse(
+                cmc=p.cmc,
+                count=p.count,
+                cards=p.cards,
+            )
+            for p in result.mana_curve
+        ],
+        average_cmc=result.average_cmc,
+        color_distribution=[
+            ColorDistributionResponse(
+                color=c.color,
+                count=c.count,
+                percentage=c.percentage,
+                symbols=c.symbols,
+            )
+            for c in result.color_distribution
+        ],
+        color_identity=result.color_identity,
+        type_distribution=[
+            TypeDistributionResponse(
+                type_name=t.type_name,
+                count=t.count,
+                percentage=t.percentage,
+            )
+            for t in result.type_distribution
+        ],
+        estimated_price_usd=result.estimated_price_usd,
+        commander=result.commander,
+        land_count=result.land_count,
+        creature_count=result.creature_count,
+        spell_count=result.spell_count,
+        non_land_permanents=result.non_land_permanents,
+    )
+
+
+@router.get("/{deck_id}/suggestions", response_model=SuggestDeckResponse)
+async def get_deck_suggestions(
+    deck_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+    limit: int = Query(10, ge=1, le=50, description="Maximum suggestions"),
+) -> SuggestDeckResponse:
+    """Get card suggestions for deck improvement.
+
+    Suggests cards based on color identity, format staples, and gaps.
+
+    Args:
+        deck_id: Deck UUID
+        session: Database session
+        tenant_id: Tenant ID
+        user_id: User ID
+        limit: Maximum suggestions
+
+    Returns:
+        Deck suggestions with reasons
+
+    Raises:
+        404: Deck not found
+    """
+    # Verify ownership
+    repo = LibraryRepository(session)
+    deck = await repo.get_deck(deck_id)
+
+    if deck is None or str(deck.tenant_id) != str(tenant_id) or deck.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deck {deck_id} not found",
+        )
+
+    # Get suggestions
+    suggester = DeckSuggester(session)
+    result = await suggester.suggest(deck_id, limit=limit)
+
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deck {deck_id} suggestions failed",
+        )
+
+    def to_card_response(s):
+        return SuggestedCardResponse(
+            card_name=s.card_name,
+            catalog_item_id=s.catalog_item_id,
+            reason=s.reason,
+            relevance_score=s.relevance_score,
+            type_line=s.type_line,
+            mana_cost=s.mana_cost,
+            image_uri=s.image_uri,
+        )
+
+    return SuggestDeckResponse(
+        deck_id=result.deck_id,
+        deck_name=result.deck_name,
+        current_card_count=result.current_card_count,
+        suggestions=[to_card_response(s) for s in result.suggestions],
+        mana_curve_suggestions=[to_card_response(s) for s in result.mana_curve_suggestions],
+        color_balance_suggestions=[to_card_response(s) for s in result.color_balance_suggestions],
+        archetype_suggestions=[to_card_response(s) for s in result.archetype_suggestions],
+    )
 
 
 __all__ = ["router"]
