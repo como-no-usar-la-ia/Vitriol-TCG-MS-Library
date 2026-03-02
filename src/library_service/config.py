@@ -129,6 +129,18 @@ class Settings(BaseServiceSettings):
         description="Rate limit burst allowance",
     )
 
+    # Rules Service URL - reads from LIBRARY_RULES_SERVICE_URL env var
+    rules_service_url: str = Field(
+        default_factory=lambda: os.environ.get("LIBRARY_RULES_SERVICE_URL", "http://localhost:8007"),
+        description="Rules service base URL for deck validation",
+    )
+
+    # Service client settings
+    service_timeout_seconds: float = Field(
+        default_factory=lambda: float(os.environ.get("LIBRARY_SERVICE_TIMEOUT_SECONDS", "30.0")),
+        description="Timeout for calls to downstream services (seconds)",
+    )
+
     def get_nats_client_id(self) -> str:
         """Get NATS client ID, generating if not set."""
         return super().get_nats_client_id(service_name="library")

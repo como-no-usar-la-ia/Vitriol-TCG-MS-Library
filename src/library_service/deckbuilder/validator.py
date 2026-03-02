@@ -15,6 +15,9 @@ from library_service.deckbuilder.format_rules import (
     is_basic_land,
 )
 from library_service.deckbuilder.stats import build_stats_dict
+from library_service.services.rules_client import RulesServiceClient, RulesServiceError
+
+from library_service.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,11 @@ class ValidationResult:
 
 
 class DeckValidator:
-    """Validates a deck against format-specific rules."""
+    """Validates a deck against format-specific rules.
+
+    Uses Rules Service for validation when available, falls back to
+    local format_rules.py if the service is unreachable.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
         """Initialize validator.
@@ -54,13 +61,22 @@ class DeckValidator:
             session: Database session
         """
         self._session = session
+        self._rules_client: RulesServiceClient | None = None
 
+    def _get_rules_client(self) -> RulesServiceClient:
+        """Get or create Rules Service client (lazy init)."""
+        if self._rules_client is None:
+            self._rules_client = RulesServiceClient()
+        return self._rules_client
     async def validate(
         self,
         deck_id: UUID,
         format_name: str | None = None,
     ) -> ValidationResult:
         """Validate a deck against format rules.
+
+        Attempts to use Rules Service first, falls back to local validation
+        if the service is unavailable.
 
         Args:
             deck_id: Deck UUID
@@ -82,18 +98,16 @@ class DeckValidator:
                 )],
             )
 
-        # Get format rules
+        # Determine format to use
         format_to_use = format_name or await self._get_format_name_from_id(deck.format_id)
-        rules = get_format_rules(format_to_use) if format_to_use else None
-
-        if rules is None:
+        if not format_to_use:
             return ValidationResult(
                 is_valid=False,
-                format_name=format_to_use or "unknown",
+                format_name="unknown",
                 issues=[ValidationIssue(
                     severity="error",
                     code="UNKNOWN_FORMAT",
-                    message=f"Unknown format: {format_to_use}",
+                    message="No format specified and deck has no format",
                 )],
             )
 
@@ -129,8 +143,153 @@ class DeckValidator:
                 commander_name = name
                 commander_catalog = catalog
 
-        # Start validation
+        # Try Rules Service first
+        try:
+            return await self._validate_via_rules_service(
+                format_to_use=format_to_use,
+                cards=cards,
+                total_cards=total_cards,
+                commander_name=commander_name,
+                commander_catalog=commander_catalog,
+            )
+        except RulesServiceError as e:
+            logger.warning(
+                f"Rules service unavailable for format '{format_to_use}', "
+                f"falling back to local validation: {e}"
+            )
+            # Fall back to local validation
+            return await self._validate_locally(
+                format_to_use=format_to_use,
+                cards=cards,
+                total_cards=total_cards,
+                commander_name=commander_name,
+                commander_catalog=commander_catalog,
+                deck=deck,
+            )
+
+        finally:
+            await self._get_rules_client().close()
+
+    async def _validate_via_rules_service(
+        self,
+        format_to_use: str,
+        cards: dict[str, dict],
+        total_cards: int,
+        commander_name: str | None,
+        commander_catalog: CatalogItem | None,
+    ) -> ValidationResult:
+        """Validate deck using Rules Service.
+
+        Args:
+            format_to_use: Format name (e.g., "commander")
+            cards: Dict of card name -> {quantity, catalog, item_ids}
+            total_cards: Total number of cards in deck
+            commander_name: Name of commander if present
+            commander_catalog: CatalogItem of commander if present
+
+        Returns:
+            ValidationResult from Rules Service
+        Raises:
+            RulesServiceError: If the service is unavailable
+        """
+        client = self._get_rules_client()
+
+        # Prepare cards for Rule Service
+        cards_for_rules = []
+        for name, data in cards.items():
+            catalog = data["catalog"]
+            cards_for_rules.append({
+                "canonical_name": name,
+                "quantity": data["quantity"],
+                "is_commander": commander_catalog is not None and catalog.id == commander_catalog.id,
+                "color_identity": catalog.get_color_identity() if hasattr(catalog, 'get_color_identity') else [],
+                "type_line": catalog.type_line or "",
+            })
+
+        try:
+            response = await client.validate_deck(
+                game_code="mtg",
+                format_code=format_to_use.lower(),
+                cards=cards_for_rules,
+                commander_name=commander_name,
+            )
+
+            # Map Rules Service response to ValidationResult
+            issues = []
+            for err in response.get("errors", []):
+                issues.append(ValidationIssue(
+                    severity=err.get("severity", "error"),
+                    code=err.get("code", "UNKNOWN"),
+                    message=err.get("message", ""),
+                    details=err.get("details", {}),
+                ))
+            for warn in response.get("warnings", []):
+                issues.append(ValidationIssue(
+                    severity=warn.get("severity", "warning"),
+                    code=warn.get("code", "UNKNOWN"),
+                    message=warn.get("message", ""),
+                    details=warn.get("details", {}),
+                ))
+
+            stats = response.get("stats", {})
+
+            return ValidationResult(
+                is_valid=response.get("valid", False),
+                format_name=response.get("format", format_to_use),
+                issues=issues,
+                stats=stats,
+                total_cards=stats.get("total_cards", total_cards),
+                unique_cards=stats.get("unique_cards", len(cards)),
+                commander=stats.get("commander", commander_name),
+            )
+        finally:
+            await client.close()
+
+    async def _validate_locally(
+        self,
+        format_to_use: str,
+        cards: dict[str, dict],
+        total_cards: int,
+        commander_name: str | None,
+        commander_catalog: CatalogItem | None,
+        deck: Deck,
+    ) -> ValidationResult:
+        """Validate deck using local format_rules.py (fallback).
+
+        This is used when Rules Service is unavailable.
+
+        Args:
+            format_to_use: Format name (e.g., "commander")
+            cards: Dict of card name -> {quantity, catalog, item_ids}
+            total_cards: Total number of cards in deck
+            commander_name: Name of commander if present
+            commander_catalog: CatalogItem of commander if present
+            deck: Deck model instance
+
+        Returns:
+            ValidationResult from local validation
+        """
+        rules = get_format_rules(format_to_use)
+        if rules is None:
+            return ValidationResult(
+                is_valid=False,
+                format_name=format_to_use,
+                issues=[ValidationIssue(
+                    severity="error",
+                    code="UNKNOWN_FORMAT",
+                    message=f"Unknown format: {format_to_use}",
+                )],
+            )
+
         issues: list[ValidationIssue] = []
+
+        # Add warning about fallback
+        issues.append(ValidationIssue(
+            severity="warning",
+            code="RULES_SERVICE_FALLBACK",
+            message="Using local validation (Rules Service unavailable)",
+            details={},
+        ))
 
         # 1. Check deck size
         size_issue = self._validate_deck_size(total_cards, rules)
@@ -160,11 +319,12 @@ class DeckValidator:
         issues.extend(color_identity_issues)
 
         # Build stats
-        # Build stats using shared calculation
         stats = build_stats_dict(cards, total_cards, commander_name)
 
-        # Determine validity (any error-level issues = invalid)
-        has_errors = any(i.severity == "error" for i in issues)
+        # Determine validity (any error-level issues = invalid, except fallback warning)
+        has_errors = any(
+            i.severity == "error" for i in issues
+        )
 
         return ValidationResult(
             is_valid=not has_errors,
@@ -175,7 +335,6 @@ class DeckValidator:
             unique_cards=len(cards),
             commander=commander_name,
         )
-
     def _validate_deck_size(self, total_cards: int, rules: FormatRules) -> ValidationIssue | None:
         """Validate deck size against format rules."""
         if total_cards < rules.min_main_deck:
@@ -199,7 +358,6 @@ class DeckValidator:
                 },
             )
         return None
-
     def _validate_card_copies(
         self,
         cards: dict[str, dict],
@@ -226,15 +384,13 @@ class DeckValidator:
                         "maximum": rules.max_copies,
                     },
                 ))
-
         return issues
-
     def _validate_banned_cards(
         self,
         cards: dict[str, dict],
         rules: FormatRules,
     ) -> list[ValidationIssue]:
-        """Check for banned cards."""
+        """Check for banned card."""
         issues: list[ValidationIssue] = []
 
         for name in cards:
@@ -248,9 +404,7 @@ class DeckValidator:
                         "format": rules.format_name,
                     },
                 ))
-
         return issues
-
     def _validate_restricted_cards(
         self,
         cards: dict[str, dict],
@@ -271,9 +425,7 @@ class DeckValidator:
                         "maximum": 1,
                     },
                 ))
-
         return issues
-
     def _validate_commander(
         self,
         commander_name: str | None,
@@ -313,9 +465,7 @@ class DeckValidator:
                     message=f"'{commander_name}' is not a Legendary creature",
                     details={"type_line": type_line},
                 ))
-
         return issues
-
     def _validate_color_identity(
         self,
         cards: dict[str, dict],
@@ -324,14 +474,13 @@ class DeckValidator:
     ) -> list[ValidationIssue]:
         """Validate that all cards are within commander's color identity.
 
-        In Commander format, each card's color identity must be a subset
+        In Commander format, each card's color identity must to be a subset
         of the commander's color identity.
 
         Args:
             cards: Dict of card name -> {quantity, catalog, item_ids}
             commander_catalog: Catalog item for the commander
             rules: Format rules
-
         Returns:
             List of validation issues for cards outside color identity
         """
@@ -340,10 +489,8 @@ class DeckValidator:
         # Only validate for formats that require commander (Commander, Brawl, etc.)
         if not rules.requires_commander:
             return issues
-
         if commander_catalog is None:
             return issues
-
         # Get commander's color identity
         commander_identity = set(
             commander_catalog.get_color_identity()
@@ -384,9 +531,7 @@ class DeckValidator:
                         "outside_colors": sorted(outside_colors),
                     },
                 ))
-
         return issues
-
     def _format_colors(self, colors: set[str]) -> str:
         """Format a set of colors for display in WUBRG order."""
         wubrg = ["W", "U", "B", "R", "G"]
@@ -394,13 +539,11 @@ class DeckValidator:
         if not sorted_colors:
             return "colorless"
         return "{" + "}{".join(sorted_colors) + "}"
-
     async def _get_format_name_from_id(self, format_id: UUID | None) -> str | None:
         """Get format name from format UUID.
 
         Args:
             format_id: Format UUID from deck.format_id
-
         Returns:
             Format name string or None if not found
         """
@@ -410,7 +553,6 @@ class DeckValidator:
         stmt = select(GameFormat).where(GameFormat.id == format_id)
         result = await self._session.execute(stmt)
         game_format = result.scalar_one_or_none()
-
         return game_format.name if game_format else None
 
 

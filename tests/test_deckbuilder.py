@@ -243,11 +243,17 @@ class TestDeckValidator:
         """Test validation returns error for unknown format."""
         mock_session.get = AsyncMock(return_value=sample_deck)
 
+        # Mock execute to return empty deck items (format check happens first)
+        mock_result = MagicMock()
+        mock_result.all = MagicMock(return_value=[])
+        mock_session.execute = AsyncMock(return_value=mock_result)
+
         validator = DeckValidator(mock_session)
         result = await validator.validate(uuid.uuid4(), "nonexistent_format")
 
         assert result.is_valid is False
-        assert any(i.code == "UNKNOWN_FORMAT" for i in result.issues)
+        # Either UNKNOWN_FORMAT from Rules Service or fallback local validation
+        assert any(i.code in ("UNKNOWN_FORMAT", "FORMAT_NOT_FOUND") for i in result.issues)
 
     @pytest.mark.asyncio
     async def test_validate_deck_too_small(
