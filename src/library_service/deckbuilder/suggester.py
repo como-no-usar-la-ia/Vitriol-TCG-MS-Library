@@ -2,15 +2,25 @@
 
 import logging
 from dataclasses import dataclass, field
+from enum import Enum
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mtcg_common.db.catalog import CatalogItem, Game
+from mtcg_common.db.catalog import CatalogItem, GameFormat
 from library_service.db.models import Deck, LibraryItem
+from library_service.deckbuilder.format_rules import get_format_rules
 
 logger = logging.getLogger(__name__)
+
+
+class SuggestionCategory(str, Enum):
+    """Categories for card suggestions."""
+    STAPLE = "staple"
+    MANA_FIXING = "mana_fixing"
+    CREATURE_FILL = "creature_fill"
+    UTILITY = "utility"
 
 
 @dataclass
@@ -21,6 +31,7 @@ class SuggestedCard:
     catalog_item_id: str
     reason: str
     relevance_score: float  # 0-1, higher is better
+    category: SuggestionCategory = SuggestionCategory.STAPLE
     type_line: str | None = None
     mana_cost: str | None = None
     image_uri: str | None = None
@@ -85,6 +96,7 @@ class DeckSuggester:
         deck_id: UUID,
         limit: int = 10,
         include_owned: bool = True,
+        format_name: str | None = None,
     ) -> DeckSuggestions | None:
         """Generate card suggestions for a deck.
 
@@ -92,6 +104,7 @@ class DeckSuggester:
             deck_id: Deck UUID
             limit: Maximum suggestions to return
             include_owned: Include cards user already owns (in collection)
+            format_name: Format to filter banned cards (uses deck's format if None)
 
         Returns:
             DeckSuggestions if deck found, None otherwise
@@ -100,6 +113,10 @@ class DeckSuggester:
         deck = await self._session.get(Deck, deck_id)
         if deck is None:
             return None
+
+        # Get format rules for banned card filtering
+        format_to_use = format_name or await self._get_format_name_from_id(deck.format_id)
+        rules = get_format_rules(format_to_use) if format_to_use else None
 
         # Fetch deck items with catalog data
         items_stmt = (
@@ -126,18 +143,18 @@ class DeckSuggester:
 
         # 1. Color staples not in deck
         staple_suggestions = await self._suggest_color_staples(
-            color_identity, current_cards, limit // 2
+            color_identity, current_cards, limit // 2, rules
         )
         all_suggestions.extend(staple_suggestions)
 
         # 2. Utility lands
         if len(current_cards) > 0:  # Only if deck has cards
-            land_suggestions = await self._suggest_utility_lands(current_cards, 2)
+            land_suggestions = await self._suggest_utility_lands(current_cards, 2, rules)
             all_suggestions.extend(land_suggestions)
 
         # 3. Fill gaps based on deck composition
         gap_suggestions = await self._suggest_fill_gaps(
-            deck_items, current_cards, color_identity, limit // 4
+            deck_items, current_cards, color_identity, limit // 4, deck.game_id
         )
         all_suggestions.extend(gap_suggestions)
 
@@ -157,9 +174,9 @@ class DeckSuggester:
             deck_name=deck.name,
             current_card_count=total_cards,
             suggestions=final_suggestions,
-            mana_curve_suggestions=[s for s in final_suggestions if "mana" in s.reason.lower()][:3],
-            color_balance_suggestions=[s for s in final_suggestions if "staple" in s.reason.lower()][:3],
-            archetype_suggestions=[s for s in final_suggestions if "synergy" in s.reason.lower()][:3],
+            mana_curve_suggestions=[s for s in final_suggestions if s.category == SuggestionCategory.CREATURE_FILL][:3],
+            color_balance_suggestions=[s for s in final_suggestions if s.category == SuggestionCategory.STAPLE][:3],
+            archetype_suggestions=[s for s in final_suggestions if s.category == SuggestionCategory.UTILITY][:3],
         )
 
     async def _suggest_color_staples(
@@ -167,8 +184,16 @@ class DeckSuggester:
         color_identity: set[str],
         current_cards: set[str],
         limit: int,
+        rules: "FormatRules | None" = None,
     ) -> list[SuggestedCard]:
-        """Suggest color staples not currently in deck."""
+        """Suggest color staples not currently in deck.
+
+        Args:
+            color_identity: Colors of the deck
+            current_cards: Cards already in deck
+            limit: Max suggestions
+            rules: Format rules for banned card filtering
+        """
         suggestions: list[SuggestedCard] = []
 
         # Get staples for deck colors
@@ -189,16 +214,22 @@ class DeckSuggester:
             catalog_items = result.scalars().all()
 
             for catalog in catalog_items:
-                if catalog.canonical_name not in current_cards:
-                    suggestions.append(SuggestedCard(
-                        card_name=catalog.canonical_name,
-                        catalog_item_id=str(catalog.id),
-                        reason=f"Format staple for {', '.join(color_identity)} deck",
-                        relevance_score=0.8,
-                        type_line=catalog.type_line,
-                        mana_cost=catalog.mana_cost,
-                        image_uri=catalog.image_uri,
-                    ))
+                # Skip cards already in deck
+                if catalog.canonical_name in current_cards:
+                    continue
+                # Skip banned cards in this format
+                if rules and catalog.canonical_name in rules.banned_cards:
+                    continue
+                suggestions.append(SuggestedCard(
+                    card_name=catalog.canonical_name,
+                    catalog_item_id=str(catalog.id),
+                    reason=f"Format staple for {', '.join(color_identity)} deck",
+                    relevance_score=0.8,
+                    category=SuggestionCategory.STAPLE,
+                    type_line=catalog.type_line,
+                    mana_cost=catalog.mana_cost,
+                    image_uri=catalog.image_uri,
+                ))
 
         return suggestions[:limit]
 
@@ -206,8 +237,15 @@ class DeckSuggester:
         self,
         current_cards: set[str],
         limit: int,
+        rules: "FormatRules | None" = None,
     ) -> list[SuggestedCard]:
-        """Suggest utility lands."""
+        """Suggest utility lands.
+
+        Args:
+            current_cards: Cards already in deck
+            limit: Max suggestions
+            rules: Format rules for banned card filtering
+        """
         suggestions: list[SuggestedCard] = []
 
         # Query catalog for utility lands
@@ -218,16 +256,22 @@ class DeckSuggester:
         catalog_items = result.scalars().all()
 
         for catalog in catalog_items:
-            if catalog.canonical_name not in current_cards:
-                suggestions.append(SuggestedCard(
-                    card_name=catalog.canonical_name,
-                    catalog_item_id=str(catalog.id),
-                    reason="Utility land for mana fixing or disruption",
-                    relevance_score=0.6,
-                    type_line=catalog.type_line,
-                    mana_cost=catalog.mana_cost,
-                    image_uri=catalog.image_uri,
-                ))
+            # Skip cards already in deck
+            if catalog.canonical_name in current_cards:
+                continue
+            # Skip banned cards in this format
+            if rules and catalog.canonical_name in rules.banned_cards:
+                continue
+            suggestions.append(SuggestedCard(
+                card_name=catalog.canonical_name,
+                catalog_item_id=str(catalog.id),
+                reason="Utility land for mana fixing or disruption",
+                relevance_score=0.6,
+                category=SuggestionCategory.UTILITY,
+                type_line=catalog.type_line,
+                mana_cost=catalog.mana_cost,
+                image_uri=catalog.image_uri,
+            ))
 
         return suggestions[:limit]
 
@@ -237,8 +281,17 @@ class DeckSuggester:
         current_cards: set[str],
         color_identity: set[str],
         limit: int,
+        game_id: UUID | None = None,
     ) -> list[SuggestedCard]:
-        """Suggest cards to fill gaps in deck composition."""
+        """Suggest cards to fill gaps in deck composition.
+
+        Args:
+            deck_items: Items in the deck
+            current_cards: Set of card names already in deck
+            color_identity: Colors of the deck
+            limit: Max suggestions
+            game_id: Game UUID to filter suggestions (e.g., MTG cards only)
+        """
         suggestions: list[SuggestedCard] = []
 
         # Analyze current composition
@@ -268,14 +321,18 @@ class DeckSuggester:
         creature_count = type_counts.get("Creature", 0)
 
         if creature_count < 15 and "Creature" not in current_cards:
-            # Find efficient creatures in deck colors
+            # Find efficient creatures in deck colors, filtered by game
             stmt = (
                 select(CatalogItem)
                 .where(CatalogItem.type_line.ilike("%Creature%"))
                 .where(CatalogItem.cmc <= 3)
-                .where(CatalogItem.game == Game.MTG)
-                .limit(10)
             )
+
+            # Filter by game_id if available (ensures MTG-only suggestions for MTG decks)
+            if game_id is not None:
+                stmt = stmt.where(CatalogItem.game_id == game_id)
+
+            stmt = stmt.limit(10)
             result = await self._session.execute(stmt)
             creatures = result.scalars().all()
 
@@ -290,6 +347,7 @@ class DeckSuggester:
                             catalog_item_id=str(catalog.id),
                             reason="Low-cost creature for early board presence",
                             relevance_score=0.5,
+                            category=SuggestionCategory.CREATURE_FILL,
                             type_line=catalog.type_line,
                             mana_cost=catalog.mana_cost,
                             image_uri=catalog.image_uri,
@@ -299,5 +357,23 @@ class DeckSuggester:
 
         return suggestions[:limit]
 
+    async def _get_format_name_from_id(self, format_id: UUID | None) -> str | None:
+        """Get format name from format UUID.
 
-__all__ = ["DeckSuggester", "DeckSuggestions", "SuggestedCard"]
+        Args:
+            format_id: Format UUID from deck.format_id
+
+        Returns:
+            Format name string or None if not found
+        """
+        if format_id is None:
+            return None
+
+        stmt = select(GameFormat).where(GameFormat.id == format_id)
+        result = await self._session.execute(stmt)
+        game_format = result.scalar_one_or_none()
+
+        return game_format.name if game_format else None
+
+
+__all__ = ["DeckSuggester", "DeckSuggestions", "SuggestedCard", "SuggestionCategory"]

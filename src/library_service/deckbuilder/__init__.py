@@ -7,6 +7,7 @@ from library_service.deckbuilder.format_rules import (
     DeckFormat,
     FormatRules,
     FORMAT_RULES,
+    BASIC_LANDS,
     get_format_rules,
     is_basic_land,
 )
@@ -26,6 +27,13 @@ from library_service.deckbuilder.suggester import (
     DeckSuggester,
     DeckSuggestions,
     SuggestedCard,
+    SuggestionCategory,
+)
+from library_service.deckbuilder.stats import (
+    calculate_color_counts,
+    calculate_type_counts,
+    calculate_cmc_counts,
+    build_stats_dict,
 )
 
 __all__ = [
@@ -33,6 +41,7 @@ __all__ = [
     "DeckFormat",
     "FormatRules",
     "FORMAT_RULES",
+    "BASIC_LANDS",
     "get_format_rules",
     "is_basic_land",
     # Validator
@@ -49,4 +58,10 @@ __all__ = [
     "DeckSuggester",
     "DeckSuggestions",
     "SuggestedCard",
+    "SuggestionCategory",
+    # Stats (shared calculations)
+    "calculate_color_counts",
+    "calculate_type_counts",
+    "calculate_cmc_counts",
+    "build_stats_dict",
 ]

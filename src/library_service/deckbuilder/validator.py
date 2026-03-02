@@ -14,6 +14,7 @@ from library_service.deckbuilder.format_rules import (
     get_format_rules,
     is_basic_land,
 )
+from library_service.deckbuilder.stats import build_stats_dict
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ class DeckValidator:
         cards: dict[str, dict] = {}  # canonical_name -> {quantity, card_info}
         total_cards = 0
         commander_name: str | None = None
+        commander_catalog: CatalogItem | None = None
 
         for item, catalog in deck_items:
             name = catalog.canonical_name
@@ -125,6 +127,7 @@ class DeckValidator:
             # Check for commander
             if deck.commander_id and catalog.id == deck.commander_id:
                 commander_name = name
+                commander_catalog = catalog
 
         # Start validation
         issues: list[ValidationIssue] = []
@@ -147,11 +150,18 @@ class DeckValidator:
         issues.extend(restricted_issues)
 
         # 5. Check commander requirements
-        commander_issues = self._validate_commander(commander_name, deck.commander_id, rules)
+        commander_issues = self._validate_commander(
+            commander_name, deck.commander_id, rules, commander_catalog
+        )
         issues.extend(commander_issues)
 
+        # 6. Check color identity (Commander format)
+        color_identity_issues = self._validate_color_identity(cards, commander_catalog, rules)
+        issues.extend(color_identity_issues)
+
         # Build stats
-        stats = self._build_stats(cards, total_cards, commander_name)
+        # Build stats using shared calculation
+        stats = build_stats_dict(cards, total_cards, commander_name)
 
         # Determine validity (any error-level issues = invalid)
         has_errors = any(i.severity == "error" for i in issues)
@@ -269,8 +279,16 @@ class DeckValidator:
         commander_name: str | None,
         commander_id: UUID | None,
         rules: FormatRules,
+        commander_catalog: CatalogItem | None = None,
     ) -> list[ValidationIssue]:
-        """Validate commander requirements."""
+        """Validate commander requirements.
+
+        Args:
+            commander_name: Name of the commander
+            commander_id: UUID of the commander card
+            rules: Format rules
+            commander_catalog: Catalog item for the commander (for type validation)
+        """
         issues: list[ValidationIssue] = []
 
         if rules.requires_commander and not commander_id:
@@ -280,58 +298,102 @@ class DeckValidator:
                 message=f"{rules.format_name} requires a commander",
                 details={},
             ))
+            return issues
+
+        # Validate that commander is a Legendary Creature
+        if commander_catalog:
+            type_line = commander_catalog.type_line or ""
+            is_legendary = "Legendary" in type_line
+            is_creature = "Creature" in type_line
+
+            if not is_legendary or not is_creature:
+                issues.append(ValidationIssue(
+                    severity="error",
+                    code="INVALID_COMMANDER",
+                    message=f"'{commander_name}' is not a Legendary creature",
+                    details={"type_line": type_line},
+                ))
 
         return issues
 
-    def _build_stats(
+    def _validate_color_identity(
         self,
         cards: dict[str, dict],
-        total_cards: int,
-        commander_name: str | None,
-    ) -> dict:
-        """Build deck statistics."""
-        # Count colors
-        color_counts: dict[str, int] = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
+        commander_catalog: CatalogItem | None,
+        rules: FormatRules,
+    ) -> list[ValidationIssue]:
+        """Validate that all cards are within commander's color identity.
 
-        # Count types
-        type_counts: dict[str, int] = {}
+        In Commander format, each card's color identity must be a subset
+        of the commander's color identity.
 
-        # Mana curve (CMC distribution)
-        cmc_counts: dict[int, int] = {}
+        Args:
+            cards: Dict of card name -> {quantity, catalog, item_ids}
+            commander_catalog: Catalog item for the commander
+            rules: Format rules
 
+        Returns:
+            List of validation issues for cards outside color identity
+        """
+        issues: list[ValidationIssue] = []
+
+        # Only validate for formats that require commander (Commander, Brawl, etc.)
+        if not rules.requires_commander:
+            return issues
+
+        if commander_catalog is None:
+            return issues
+
+        # Get commander's color identity
+        commander_identity = set(
+            commander_catalog.get_color_identity()
+            if hasattr(commander_catalog, 'get_color_identity')
+            else []
+        )
+
+        # Check each card's color identity
         for name, data in cards.items():
             catalog = data["catalog"]
-            quantity = data["quantity"]
 
-            # Colors - use get_colors() method from CatalogItem
-            colors = catalog.get_colors() if hasattr(catalog, 'get_colors') else (catalog.colors or [])
-            for color in colors:
-                if color in color_counts:
-                    color_counts[color] += quantity
+            # Skip the commander itself
+            if catalog.id == commander_catalog.id:
+                continue
 
-            # Types
-            type_line = catalog.type_line or ""
-            main_type = type_line.split("—")[0].strip() if "—" in type_line else type_line
-            # Extract primary type
-            primary_types = ["Creature", "Instant", "Sorcery", "Artifact", "Enchantment", "Planeswalker", "Land"]
-            for pt in primary_types:
-                if pt in type_line:
-                    type_counts[pt] = type_counts.get(pt, 0) + quantity
-                    break
+            # Get card's color identity
+            card_identity = set(
+                catalog.get_color_identity()
+                if hasattr(catalog, 'get_color_identity')
+                else []
+            )
 
-            # CMC
-            cmc = float(catalog.cmc or 0)
-            cmc_int = int(cmc)
-            cmc_counts[cmc_int] = cmc_counts.get(cmc_int, 0) + quantity
+            # Check if card's identity is a subset of commander's identity
+            # Empty identity (colorless) is always allowed
+            if card_identity and not card_identity.issubset(commander_identity):
+                # Card has colors outside commander's identity
+                outside_colors = card_identity - commander_identity
+                issues.append(ValidationIssue(
+                    severity="error",
+                    code="COLOR_IDENTITY_VIOLATION",
+                    message=f"'{name}' has color identity {self._format_colors(card_identity)} "
+                            f"which is not allowed in commander with identity "
+                            f"{self._format_colors(commander_identity)}",
+                    details={
+                        "card_name": name,
+                        "card_identity": sorted(card_identity),
+                        "commander_identity": sorted(commander_identity),
+                        "outside_colors": sorted(outside_colors),
+                    },
+                ))
 
-        return {
-            "total_cards": total_cards,
-            "unique_cards": len(cards),
-            "color_distribution": color_counts,
-            "type_distribution": type_counts,
-            "mana_curve": cmc_counts,
-            "commander": commander_name,
-        }
+        return issues
+
+    def _format_colors(self, colors: set[str]) -> str:
+        """Format a set of colors for display in WUBRG order."""
+        wubrg = ["W", "U", "B", "R", "G"]
+        sorted_colors = [c for c in wubrg if c in colors]
+        if not sorted_colors:
+            return "colorless"
+        return "{" + "}{".join(sorted_colors) + "}"
 
     async def _get_format_name_from_id(self, format_id: UUID | None) -> str | None:
         """Get format name from format UUID.

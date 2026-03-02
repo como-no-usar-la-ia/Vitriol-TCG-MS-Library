@@ -9,6 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mtcg_common.db.catalog import CatalogItem
 from library_service.db.models import Deck, LibraryItem
+from library_service.deckbuilder.stats import (
+    calculate_color_counts,
+    calculate_type_counts,
+    calculate_cmc_counts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -254,13 +259,26 @@ class DeckAnalyzer:
         cards: dict[str, dict],
         total_cards: int,
     ) -> list[ColorDistribution]:
-        """Calculate color distribution."""
+        """Calculate color distribution.
+
+        The percentage represents what % of non-land spells require each color.
+        Multicolor cards count toward each of their colors.
+        Denominator is total non-land cards (lands don't have mana costs).
+        """
         color_counts: dict[str, int] = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
         color_symbols = {"W": "{W}", "U": "{U}", "B": "{B}", "R": "{R}", "G": "{G}", "C": "{C}"}
+        total_non_land = 0
 
         for data in cards.values():
             catalog = data["catalog"]
             quantity = data["quantity"]
+            type_line = catalog.type_line or ""
+
+            # Skip lands - they don't have mana costs
+            if "Land" in type_line:
+                continue
+
+            total_non_land += quantity
 
             # Use get_colors() method from CatalogItem
             colors = catalog.get_colors() if hasattr(catalog, 'get_colors') else (catalog.colors or [])
@@ -276,7 +294,8 @@ class DeckAnalyzer:
         distribution = []
         for color, count in color_counts.items():
             if count > 0:
-                percentage = (count / total_cards * 100) if total_cards > 0 else 0
+                # Use non-land cards as denominator for meaningful percentages
+                percentage = (count / total_non_land * 100) if total_non_land > 0 else 0
                 distribution.append(ColorDistribution(
                     color=color,
                     count=count,
@@ -313,26 +332,15 @@ class DeckAnalyzer:
         cards: dict[str, dict],
         total_cards: int,
     ) -> list[TypeDistribution]:
-        """Calculate card type distribution."""
-        type_counts: dict[str, int] = {}
+        """Calculate card type distribution.
 
-        for data in cards.values():
-            catalog = data["catalog"]
-            quantity = data["quantity"]
-            type_line = catalog.type_line or ""
+        Uses shared calculation from stats module for raw counts,
+        then adds percentage calculation.
+        """
+        # Use shared calculation for raw counts
+        type_counts = calculate_type_counts(cards)
 
-            # Extract primary types
-            primary_types = [
-                "Creature", "Instant", "Sorcery",
-                "Artifact", "Enchantment", "Planeswalker", "Land"
-            ]
-
-            for pt in primary_types:
-                if pt in type_line:
-                    type_counts[pt] = type_counts.get(pt, 0) + quantity
-                    break  # Only count primary type
-
-        # Build distribution
+        # Build distribution with percentages
         distribution = []
         for type_name, count in type_counts.items():
             percentage = (count / total_cards * 100) if total_cards > 0 else 0
