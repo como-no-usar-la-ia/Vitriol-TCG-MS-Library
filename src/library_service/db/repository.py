@@ -300,6 +300,7 @@ class LibraryRepository:
         is_foil: bool,
         location_id: uuid.UUID | None = None,
         deck_id: uuid.UUID | None = None,
+        is_sideboard: bool = False,
     ) -> LibraryItem | None:
         """Find existing item that matches the criteria.
 
@@ -313,6 +314,7 @@ class LibraryRepository:
             is_foil: Foil status
             location_id: Location UUID (optional)
             deck_id: Deck UUID (optional)
+            is_sideboard: Sideboard status (only relevant when in a deck)
 
         Returns:
             LibraryItem instance or None
@@ -325,6 +327,7 @@ class LibraryRepository:
             cast(LibraryItem.condition, Integer) == condition_int,  # Cast to avoid SMALLINT type issues
             LibraryItem.language == language,
             LibraryItem.is_foil == is_foil,
+            LibraryItem.is_sideboard == is_sideboard,
         ]
 
         if location_id is not None:
@@ -350,6 +353,7 @@ class LibraryRepository:
         condition: str = "near_mint",
         language: str = "en",
         is_foil: bool = False,
+        is_sideboard: bool = False,
         location_id: uuid.UUID | None = None,
         deck_id: uuid.UUID | None = None,
         tags: list[str] | None = None,
@@ -369,6 +373,7 @@ class LibraryRepository:
             condition: Card condition
             language: Card language
             is_foil: Foil status
+            is_sideboard: Sideboard status (only relevant when deck_id is set)
             location_id: Location UUID (optional)
             deck_id: Deck UUID (optional, mutually exclusive with location_id)
             tags: List of tags (optional)
@@ -387,6 +392,7 @@ class LibraryRepository:
             is_foil=is_foil,
             location_id=location_id,
             deck_id=deck_id,
+            is_sideboard=is_sideboard,
         )
 
         if existing:
@@ -411,6 +417,7 @@ class LibraryRepository:
                 condition=condition_int,
                 language=language,
                 is_foil=is_foil,
+                is_sideboard=is_sideboard,
                 tags=tags or [],
                 notes=notes,
                 purchase_price=purchase_price,
@@ -1022,6 +1029,7 @@ class LibraryRepository:
         location_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[assignment]
         format_id: uuid.UUID | None = None,
         is_archived: bool | None = None,
+        commander_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[assignment]
     ) -> Deck | None:
         """Update a deck.
 
@@ -1032,6 +1040,7 @@ class LibraryRepository:
             location_id: New location (or None to unset, Ellipsis to not change)
             format_id: New format
             is_archived: Archive/unarchive
+            commander_id: Commander card ID (or None to unset, Ellipsis to not change)
 
         Returns:
             Updated Deck or None if not found
@@ -1050,6 +1059,8 @@ class LibraryRepository:
             deck.format_id = format_id
         if is_archived is not None:
             deck.is_archived = is_archived
+        if commander_id is not ...:  # Allow setting to None explicitly
+            deck.commander_id = commander_id  # type: ignore[assignment]
 
         await self._session.flush()
         return deck
