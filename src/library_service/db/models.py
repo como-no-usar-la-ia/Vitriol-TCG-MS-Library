@@ -251,13 +251,17 @@ class LibraryItem(Base):
     - In a deck (deck_id set, location_id NULL) - card physically in a deck
     - Unassigned (both NULL) - card not yet placed anywhere
 
+    When in a deck:
+    - is_sideboard=False: main deck card
+    - is_sideboard=True: sideboard card
+
     The effective physical location of a card in a deck is derived from deck.location_id.
     """
 
     __tablename__ = "library_item"
     __table_args__ = (
         UniqueConstraint(
-            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id", "deck_id",
+            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id", "deck_id", "is_sideboard",
             name="uq_library_item_pile",
         ),
         CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
@@ -268,6 +272,7 @@ class LibraryItem(Base):
         Index("idx_library_item_library", "library_id"),
         Index("idx_library_item_catalog", "library_id", "catalog_item_id"),
         Index("idx_library_item_location", "location_id"),
+        Index("idx_library_item_deck", "deck_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
@@ -296,6 +301,9 @@ class LibraryItem(Base):
     )
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     is_foil: Mapped[bool] = mapped_column(default=False, nullable=False)
+
+    # Deck-specific: is this in the main deck or sideboard?
+    is_sideboard: Mapped[bool] = mapped_column(default=False, nullable=False)
 
     # Tags and notes
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False, default=[])

@@ -41,6 +41,7 @@ class LibraryItemResponse(BaseModel):
     condition: str  # Converted from integer enum to string for API compatibility
     language: str
     is_foil: bool
+    is_sideboard: bool = False  # True if in sideboard, False if main deck
     tags: list[str]
     notes: str | None
     location_id: uuid.UUID | None = None  # Location ID
@@ -86,6 +87,7 @@ class CreateItemRequest(BaseModel):
     condition: CardCondition = Field(default=CardCondition.NEAR_MINT, description="Card condition")
     language: str = Field(default="en", description="Card language")
     is_foil: bool = Field(default=False, description="Foil status")
+    is_sideboard: bool = Field(default=False, description="Sideboard status (only relevant when deck_id is set)")
     location_id: uuid.UUID | None = Field(None, description="Location UUID (optional)")
     deck_id: uuid.UUID | None = Field(None, description="Deck UUID (optional, mutually exclusive with location_id)")
 
@@ -97,6 +99,7 @@ class UpdateItemRequest(BaseModel):
     condition: CardCondition | None = Field(None, description="New condition")
     language: str | None = Field(None, description="New language")
     is_foil: bool | None = Field(None, description="New foil status")
+    is_sideboard: bool | None = Field(None, description="New sideboard status")
     location_id: uuid.UUID | None = Field(None, description="New location ID (null to unlocate)")
     deck_id: uuid.UUID | None = Field(None, description="New deck ID (null to remove from deck)")
 
@@ -418,6 +421,7 @@ async def create_item(
         condition=request.condition.value,
         language=request.language,
         is_foil=request.is_foil,
+        is_sideboard=request.is_sideboard,
         location_id=request.location_id,
         deck_id=request.deck_id,
     )
@@ -481,6 +485,7 @@ async def create_item(
         condition=card_condition_to_string(item.condition),
         language=item.language,
         is_foil=item.is_foil,
+        is_sideboard=item.is_sideboard,
         tags=item.tags or [],
         notes=item.notes,
         location_id=item.location_id,
@@ -563,6 +568,7 @@ async def get_item(
         condition=card_condition_to_string(item.condition),
         language=item.language,
         is_foil=item.is_foil,
+        is_sideboard=item.is_sideboard,
         tags=item.tags or [],
         notes=item.notes,
         location_id=item.location_id,
