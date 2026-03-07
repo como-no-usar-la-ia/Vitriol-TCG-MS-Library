@@ -102,6 +102,7 @@ class UpdateItemRequest(BaseModel):
     is_sideboard: bool | None = Field(None, description="New sideboard status")
     location_id: uuid.UUID | None = Field(None, description="New location ID (null to unlocate)")
     deck_id: uuid.UUID | None = Field(None, description="New deck ID (null to remove from deck)")
+    catalog_item_id: uuid.UUID | None = Field(None, description="Change the edition (catalog_item_id of same card)")
 
 
 class LibraryStatsResponse(BaseModel):
@@ -632,6 +633,9 @@ async def update_item(
     if request.deck_id != item.deck_id:
         delta["deck_id"] = {"old": str(item.deck_id) if item.deck_id else None, "new": str(request.deck_id) if request.deck_id else None}
 
+    if request.catalog_item_id is not None and request.catalog_item_id != item.catalog_item_id:
+        delta["catalog_item_id"] = {"old": str(item.catalog_item_id), "new": str(request.catalog_item_id)}
+
     if not delta:
         # No changes - return current item
         # Fetch card name from catalog_item and location name
@@ -696,6 +700,7 @@ async def update_item(
         is_foil=request.is_foil,
         location_id=request.location_id,
         deck_id=request.deck_id,
+        catalog_item_id=request.catalog_item_id,
     )
 
     # Create audit entry
