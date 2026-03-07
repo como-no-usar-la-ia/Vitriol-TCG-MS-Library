@@ -1,7 +1,7 @@
 """HTTP client for Rules Service."""
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -96,16 +96,14 @@ class RulesServiceClient:
                     detail = response.text
 
                 logger.warning(
-                    "Rules service returned error",
-                    status_code=response.status_code,
-                    detail=detail,
+                    f"Rules service returned error: status={response.status_code}, detail={detail}"
                 )
                 raise RulesServiceError(
                     f"Rules service error: {detail}",
                     status_code=response.status_code,
                 )
 
-            return response.json()
+            return cast(dict[str, Any], response.json())
 
         except httpx.TimeoutException as e:
             logger.error(f"Rules service timeout: {e}")
@@ -114,6 +112,33 @@ class RulesServiceClient:
         except httpx.NetworkError as e:
             logger.error(f"Rules service network error: {e}")
             raise RulesServiceError(f"Rules service unavailable: {e}") from e
+
+    async def get_banned_cards(
+        self,
+        game_code: str,
+        format_code: str,
+    ) -> frozenset[str]:
+        """Obtener nombres de cartas baneadas para un formato.
+
+        Raises:
+            RulesServiceError: Si el servicio no está disponible o retorna error.
+        """
+        client = await self._get_client()
+        try:
+            response = await client.get(f"/rules/{game_code}/banned/{format_code}")
+        except httpx.TimeoutException as e:
+            raise RulesServiceError(f"Rules service timeout: {e}") from e
+        except httpx.NetworkError as e:
+            raise RulesServiceError(f"Rules service unavailable: {e}") from e
+
+        if response.status_code == 200:
+            data = response.json()
+            return frozenset(card["canonical_name"] for card in data.get("banned", []))
+        if response.status_code == 404:
+            return frozenset()
+        raise RulesServiceError(
+            f"Rules service error: {response.text}", status_code=response.status_code
+        )
 
     async def health_check(self) -> bool:
         """Check if Rules Service is healthy.

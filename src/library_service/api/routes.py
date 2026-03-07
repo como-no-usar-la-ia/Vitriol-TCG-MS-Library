@@ -827,6 +827,81 @@ async def delete_item(
     logger.info(f"Deleted item {item_id} via API")
 
 
+class BatchAddItemRequest(BaseModel):
+    """Request to add multiple items in a single call."""
+
+    items: list[CreateItemRequest]
+
+
+class BatchAddItemError(BaseModel):
+    """Error entry for a single item in a batch."""
+
+    index: int
+    reason: str
+
+
+class BatchAddItemResult(BaseModel):
+    """Result of a batch add operation."""
+
+    created: int
+    skipped: int
+    errors: list[BatchAddItemError]
+
+
+@router.post("/items/batch", response_model=BatchAddItemResult, status_code=status.HTTP_200_OK)
+async def batch_add_items(
+    request: BatchAddItemRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> BatchAddItemResult:
+    """Add multiple items to the library in a single request.
+
+    Processes each item independently — individual failures are captured
+    in the errors list without aborting the rest of the batch.
+    """
+    if not request.items:
+        return BatchAddItemResult(created=0, skipped=0, errors=[])
+
+    repo = LibraryRepository(session)
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    created = 0
+    skipped = 0
+    errors: list[BatchAddItemError] = []
+
+    for index, item_req in enumerate(request.items):
+        try:
+            try:
+                catalog_item_id = uuid.UUID(item_req.catalog_card_id)
+            except ValueError:
+                catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, item_req.catalog_card_id)
+
+            item, was_created = await repo.upsert_item(
+                library_id=library.id,
+                catalog_item_id=catalog_item_id,
+                quantity=item_req.quantity,
+                condition=item_req.condition.value,
+                language=item_req.language,
+                is_foil=item_req.is_foil,
+                is_sideboard=item_req.is_sideboard,
+                location_id=item_req.location_id,
+                deck_id=item_req.deck_id,
+            )
+
+            if was_created:
+                created += 1
+            else:
+                skipped += 1
+
+        except Exception as exc:
+            errors.append(BatchAddItemError(index=index, reason=str(exc)))
+
+    await session.commit()
+
+    return BatchAddItemResult(created=created, skipped=skipped, errors=errors)
+
+
 # Location Routes
 
 

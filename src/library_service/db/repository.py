@@ -1024,43 +1024,46 @@ class LibraryRepository:
     async def update_deck(
         self,
         deck_id: uuid.UUID,
-        name: str | None = None,
-        description: str | None = None,
+        name: str | None | type(Ellipsis) = ...,  # type: ignore[assignment]
+        description: str | None | type(Ellipsis) = ...,  # type: ignore[assignment]
         location_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[assignment]
-        format_id: uuid.UUID | None = None,
-        is_archived: bool | None = None,
+        format_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[assignment]
+        is_archived: bool | None | type(Ellipsis) = ...,  # type: ignore[assignment]
         commander_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[assignment]
     ) -> Deck | None:
         """Update a deck.
 
         Args:
             deck_id: Deck UUID
-            name: New name
-            description: New description
-            location_id: New location (or None to unset, Ellipsis to not change)
-            format_id: New format
-            is_archived: Archive/unarchive
-            commander_id: Commander card ID (or None to unset, Ellipsis to not change)
+            name: New name (Ellipsis to not change)
+            description: New description (None to unset, Ellipsis to not change)
+            location_id: New location (None to unset, Ellipsis to not change)
+            format_id: New format (None to unset, Ellipsis to not change)
+            is_archived: Archive/unarchive (Ellipsis to not change, None is ignored)
+            commander_id: Commander card ID (None to unset, Ellipsis to not change)
 
         Returns:
             Updated Deck or None if not found
         """
+        logger.info(f"update_deck called: deck_id={deck_id}, commander_id={'ELLIPSIS' if commander_id is ... else commander_id}")
+
         deck = await self.get_deck(deck_id)
         if deck is None:
             return None
 
-        if name is not None:
+        if name is not ... and name is not None:
             deck.name = name
-        if description is not None:
-            deck.description = description
-        if location_id is not ...:  # Allow setting to None explicitly
-            deck.location_id = location_id  # type: ignore[assignment]
-        if format_id is not None:
-            deck.format_id = format_id
-        if is_archived is not None:
+        if description is not ...:
+            deck.description = description  # Can be set to None
+        if location_id is not ...:
+            deck.location_id = location_id  # type: ignore[assignment]  # Can be set to None
+        if format_id is not ...:
+            deck.format_id = format_id  # type: ignore[assignment]  # Can be set to None
+        if is_archived is not ... and is_archived is not None:
             deck.is_archived = is_archived
-        if commander_id is not ...:  # Allow setting to None explicitly
-            deck.commander_id = commander_id  # type: ignore[assignment]
+        if commander_id is not ...:
+            logger.info(f"Setting commander_id to: {commander_id}")
+            deck.commander_id = commander_id  # type: ignore[assignment]  # Can be set to None
 
         await self._session.flush()
         return deck
@@ -1157,3 +1160,100 @@ class LibraryRepository:
             "location_id": str(deck.location_id) if deck.location_id else None,
             "is_archived": deck.is_archived,
         }
+
+    async def get_collection_availability(
+        self,
+        library_id: uuid.UUID,
+        exclude_deck_id: uuid.UUID | None = None,
+    ) -> dict[str, dict]:
+        """Obtiene disponibilidad de cartas en la colección.
+
+        Calcula cuántas copias de cada carta tiene el usuario, divididas en:
+        - available: copias sin deck_id (pueden agregarse directamente)
+        - in_decks: copias en otros mazos con referencia al mazo
+
+        Args:
+            library_id: Library UUID
+            exclude_deck_id: Deck UUID a excluir del conteo (el mazo actual)
+
+        Returns:
+            {catalog_item_id: {
+                "total": 5,
+                "available": 2,
+                "in_decks": [{"deck_id": "...", "deck_name": "ABC", "quantity": 3}]
+            }}
+        """
+        # Query for items without deck_id (available)
+        available_result = await self._session.execute(
+            select(
+                LibraryItem.catalog_item_id,
+                func.coalesce(func.sum(LibraryItem.quantity), 0).label("available")
+            )
+            .where(LibraryItem.library_id == library_id)
+            .where(LibraryItem.deck_id.is_(None))
+            .group_by(LibraryItem.catalog_item_id)
+        )
+        available_counts: dict[uuid.UUID, int] = {
+            row[0]: row[1] for row in available_result
+        }
+
+        # Query for items in decks with deck info
+        deck_items_query = (
+            select(
+                LibraryItem.catalog_item_id,
+                LibraryItem.deck_id,
+                Deck.name.label("deck_name"),
+                func.coalesce(func.sum(LibraryItem.quantity), 0).label("quantity")
+            )
+            .join(Deck, LibraryItem.deck_id == Deck.id)
+            .where(LibraryItem.library_id == library_id)
+            .where(LibraryItem.deck_id.isnot(None))
+        )
+
+        if exclude_deck_id is not None:
+            deck_items_query = deck_items_query.where(
+                LibraryItem.deck_id != exclude_deck_id
+            )
+
+        deck_items_query = deck_items_query.group_by(
+            LibraryItem.catalog_item_id, LibraryItem.deck_id, Deck.name
+        )
+
+        deck_items_result = await self._session.execute(deck_items_query)
+
+        # Build the result dict
+        result: dict[str, dict] = {}
+
+        # Process available items
+        for catalog_id, available in available_counts.items():
+            cat_id_str = str(catalog_id)
+            result[cat_id_str] = {
+                "total": available,
+                "available": available,
+                "in_decks": [],
+            }
+
+        # Process items in decks
+        for row in deck_items_result:
+            catalog_id = row.catalog_item_id
+            deck_id = row.deck_id
+            deck_name = row.deck_name
+            quantity = row.quantity
+
+            cat_id_str = str(catalog_id)
+
+            if cat_id_str not in result:
+                result[cat_id_str] = {
+                    "total": 0,
+                    "available": 0,
+                    "in_decks": [],
+                }
+
+            result[cat_id_str]["total"] += quantity
+            result[cat_id_str]["in_decks"].append({
+                "deck_id": str(deck_id),
+                "deck_name": deck_name,
+                "quantity": quantity,
+            })
+
+        return result

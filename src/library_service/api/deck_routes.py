@@ -275,15 +275,17 @@ async def update_deck(
             detail=f"Deck {deck_id} not found",
         )
 
-    # Update
+    # Update - only pass fields that were explicitly set in the request
+    provided = request.model_dump(exclude_unset=True)
+
     updated_deck = await repo.update_deck(
         deck_id=deck_id,
-        name=request.name,
-        description=request.description,
-        location_id=request.location_id,
-        format_id=request.format_id,
-        is_archived=request.is_archived,
-        commander_id=request.commander_id,
+        name=provided.get("name", ...),
+        description=provided.get("description", ...),
+        location_id=provided.get("location_id", ...),
+        format_id=provided.get("format_id", ...),
+        is_archived=provided.get("is_archived", ...),
+        commander_id=provided.get("commander_id", ...),
     )
 
     await session.commit()
@@ -558,6 +560,14 @@ class AnalyzeDeckResponse(BaseModel):
     non_land_permanents: int = 0
 
 
+class DeckReferenceResponse(BaseModel):
+    """Reference to a deck where a card is used."""
+
+    deck_id: str
+    deck_name: str
+    quantity: int
+
+
 class SuggestedCardResponse(BaseModel):
     """Suggested card."""
 
@@ -568,6 +578,11 @@ class SuggestedCardResponse(BaseModel):
     type_line: str | None = None
     mana_cost: str | None = None
     image_uri: str | None = None
+
+    # Collection availability
+    in_collection: bool = False
+    available_count: int = 0
+    other_decks: list[DeckReferenceResponse] = []
 
 
 class SuggestDeckResponse(BaseModel):
@@ -779,6 +794,16 @@ async def get_deck_suggestions(
             type_line=s.type_line,
             mana_cost=s.mana_cost,
             image_uri=s.image_uri,
+            in_collection=s.in_collection,
+            available_count=s.available_count,
+            other_decks=[
+                DeckReferenceResponse(
+                    deck_id=d.deck_id,
+                    deck_name=d.deck_name,
+                    quantity=d.quantity,
+                )
+                for d in s.other_decks
+            ],
         )
 
     return SuggestDeckResponse(
