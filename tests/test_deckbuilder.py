@@ -223,6 +223,20 @@ class TestFormatRules:
 class TestDeckValidator:
     """Tests for DeckValidator class."""
 
+    @pytest.fixture(autouse=True)
+    def mock_rules_client(self):
+        """Simula Rules Service no disponible para que todos los tests usen validación local."""
+        from library_service.services.rules_client import RulesServiceError
+
+        with patch(
+            "library_service.deckbuilder.validator.RulesServiceClient"
+        ) as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.validate_deck.side_effect = RulesServiceError("unavailable")
+            mock_client.close = AsyncMock()
+            mock_cls.return_value = mock_client
+            yield mock_cls
+
     @pytest.mark.asyncio
     async def test_validate_deck_not_found(
         self, mock_session: AsyncMock
@@ -362,7 +376,7 @@ class TestDeckValidator:
     async def test_validate_banned_card(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test validation catches banned cards."""
+        """Test validation catches banned cards via local fallback."""
         mock_session.get = AsyncMock(return_value=sample_deck)
 
         # Splinter Twin is banned in Modern
@@ -1117,8 +1131,17 @@ class TestDeckSuggester:
         mock_empty_scalars = MagicMock()
         mock_empty_scalars.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
 
+        # Mock for collection availability - create fresh mocks for each query
+        def make_empty_result():
+            m = MagicMock()
+            m.__iter__ = MagicMock(return_value=iter([]))
+            return m
+
+        # Note: collection suggestions are skipped when available_ids is empty
         mock_session.execute = AsyncMock(side_effect=[
             mock_deck_items,  # deck items
+            make_empty_result(),  # available items (collection availability)
+            make_empty_result(),  # deck items in other decks (collection availability)
             mock_empty_scalars,  # staples (empty)
             mock_empty_scalars,  # utility lands (empty)
             mock_empty_scalars,  # creature fill (empty)
@@ -1136,13 +1159,16 @@ class TestDeckSuggester:
     async def test_suggest_filters_banned_cards_staples(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test that suggester filters out banned cards in staples."""
+        """Test que el suggester filtra cartas baneadas usando Rules Service."""
         sample_deck.format_id = None
         mock_session.get = AsyncMock(return_value=sample_deck)
 
-        # Empty deck
-        mock_empty_deck = MagicMock()
-        mock_empty_deck.all = MagicMock(return_value=[])
+        # Deck with a red card to establish color identity
+        shock = make_catalog_item("Shock", type_line="Instant", cmc=1.0, colors=["R"])
+        shock_item = make_library_item(shock, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(shock_item, shock)])
 
         # Create a banned card (Splinter Twin in Modern) and a legal card
         twin = make_catalog_item("Splinter Twin", type_line="Enchantment — Aura")
@@ -1154,21 +1180,97 @@ class TestDeckSuggester:
         mock_empty = MagicMock()
         mock_empty.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
 
+        # Mock for collection availability
+        mock_empty_result = MagicMock()
+        mock_empty_result.__iter__ = MagicMock(return_value=iter([]))
+
         mock_session.execute = AsyncMock(side_effect=[
-            mock_empty_deck,  # deck items (empty)
+            mock_deck_items,  # deck items (with red card)
+            mock_empty_result,  # available items
+            mock_empty_result,  # deck items in other decks
+            mock_empty,  # collection suggestions (empty)
             mock_staples,  # staples query
             mock_empty,  # utility lands
             mock_empty,  # creature fill
         ])
 
-        suggester = DeckSuggester(mock_session)
-        result = await suggester.suggest(uuid.uuid4(), format_name="modern")
+        # Rules Service devuelve bans de Modern
+        with patch(
+            "library_service.deckbuilder.suggester.RulesServiceClient",
+            autospec=True,
+        ) as mock_rules_cls:
+            mock_rules_client = AsyncMock()
+            mock_rules_client.get_banned_cards = AsyncMock(
+                return_value=frozenset(["Splinter Twin", "Oko, Thief of Crowns"])
+            )
+            mock_rules_cls.return_value = mock_rules_client
+
+            suggester = DeckSuggester(mock_session)
+            result = await suggester.suggest(uuid.uuid4(), format_name="modern")
 
         assert result is not None
         # Splinter Twin should be filtered out because it's banned in Modern
         suggested_names = [s.card_name for s in result.suggestions]
         assert "Splinter Twin" not in suggested_names
-        # Lightning Bolt should be included
+        # Lightning Bolt should be included (red staple, deck is red)
+        assert "Lightning Bolt" in suggested_names
+
+    @pytest.mark.asyncio
+    async def test_suggest_falls_back_to_local_rules_when_service_unavailable(
+        self, mock_session: AsyncMock, sample_deck: MagicMock
+    ) -> None:
+        """Test que el suggester usa reglas locales si Rules Service no está disponible."""
+        from library_service.services.rules_client import RulesServiceError
+
+        sample_deck.format_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        shock = make_catalog_item("Shock", type_line="Instant", cmc=1.0, colors=["R"])
+        shock_item = make_library_item(shock, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(shock_item, shock)])
+
+        twin = make_catalog_item("Splinter Twin", type_line="Enchantment — Aura")
+        bolt = make_catalog_item("Lightning Bolt", type_line="Instant", cmc=1.0, colors=["R"])
+
+        mock_staples = MagicMock()
+        mock_staples.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[twin, bolt])))
+
+        mock_empty = MagicMock()
+        mock_empty.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+
+        mock_empty_result = MagicMock()
+        mock_empty_result.__iter__ = MagicMock(return_value=iter([]))
+
+        mock_session.execute = AsyncMock(side_effect=[
+            mock_deck_items,
+            mock_empty_result,
+            mock_empty_result,
+            mock_empty,
+            mock_staples,
+            mock_empty,
+            mock_empty,
+        ])
+
+        # Rules Service no disponible → fallback a reglas locales
+        with patch(
+            "library_service.deckbuilder.suggester.RulesServiceClient",
+            autospec=True,
+        ) as mock_rules_cls:
+            mock_rules_client = AsyncMock()
+            mock_rules_client.get_banned_cards = AsyncMock(
+                side_effect=RulesServiceError("Rules service unavailable")
+            )
+            mock_rules_cls.return_value = mock_rules_client
+
+            suggester = DeckSuggester(mock_session)
+            result = await suggester.suggest(uuid.uuid4(), format_name="modern")
+
+        assert result is not None
+        # Splinter Twin is banned in Modern local rules → should be filtered
+        suggested_names = [s.card_name for s in result.suggestions]
+        assert "Splinter Twin" not in suggested_names
         assert "Lightning Bolt" in suggested_names
 
     @pytest.mark.asyncio
@@ -1190,8 +1292,18 @@ class TestDeckSuggester:
         mock_empty = MagicMock()
         mock_empty.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
 
+        # Mock for library lookup and collection availability (empty deck)
+        mock_library = MagicMock()
+        mock_library.scalar_one_or_none = MagicMock(return_value=None)
+        mock_empty_result = MagicMock()
+        mock_empty_result.__iter__ = MagicMock(return_value=iter([]))
+
         mock_session.execute = AsyncMock(side_effect=[
             mock_empty_deck,
+            mock_library,
+            mock_empty_result,
+            mock_empty_result,
+            mock_empty,
             mock_staples,
             mock_empty,
             mock_empty,
@@ -1232,8 +1344,18 @@ class TestDeckSuggester:
         mock_empty = MagicMock()
         mock_empty.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
 
+        # Mock for collection availability - create fresh mocks for each query
+        def make_empty_result():
+            m = MagicMock()
+            m.__iter__ = MagicMock(return_value=iter([]))
+            return m
+
+        # Note: collection suggestions are skipped when available_ids is empty
+        # So we don't include a mock for that query
         mock_session.execute = AsyncMock(side_effect=[
             mock_deck_items,
+            make_empty_result(),  # available items
+            make_empty_result(),  # deck items in other decks
             mock_staples,
             mock_lands,
             mock_empty,
@@ -1248,8 +1370,8 @@ class TestDeckSuggester:
             (s for s in result.suggestions if s.card_name == "Wasteland"),
             None
         )
-        if wasteland_suggestion:
-            assert wasteland_suggestion.category == SuggestionCategory.UTILITY
+        assert wasteland_suggestion is not None, "Wasteland should be in suggestions"
+        assert wasteland_suggestion.category == SuggestionCategory.UTILITY
 
 
 class TestSuggestionCategory:
