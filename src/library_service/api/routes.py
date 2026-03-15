@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
+from mtcg_events.types import CardCondition
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
@@ -21,7 +22,6 @@ from library_service.api.schemas import (
 )
 from library_service.db.models import card_condition_from_string, card_condition_to_string
 from library_service.db.repository import LibraryRepository
-from mtcg_events.types import CardCondition
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +41,10 @@ class LibraryItemResponse(BaseModel):
     condition: str  # Converted from integer enum to string for API compatibility
     language: str
     is_foil: bool
-    is_sideboard: bool = False  # True if in sideboard, False if main deck
     tags: list[str]
     notes: str | None
     location_id: uuid.UUID | None = None  # Location ID
     location_name: str | None = None  # Location name from join
-    deck_id: uuid.UUID | None = None  # Deck ID
-    deck_name: str | None = None  # Deck name from join
-    deck_location_name: str | None = None  # Location name of the deck (if deck has a location)
     created_at: str
     updated_at: str
 
@@ -87,9 +83,7 @@ class CreateItemRequest(BaseModel):
     condition: CardCondition = Field(default=CardCondition.NEAR_MINT, description="Card condition")
     language: str = Field(default="en", description="Card language")
     is_foil: bool = Field(default=False, description="Foil status")
-    is_sideboard: bool = Field(default=False, description="Sideboard status (only relevant when deck_id is set)")
     location_id: uuid.UUID | None = Field(None, description="Location UUID (optional)")
-    deck_id: uuid.UUID | None = Field(None, description="Deck UUID (optional, mutually exclusive with location_id)")
 
 
 class UpdateItemRequest(BaseModel):
@@ -99,9 +93,7 @@ class UpdateItemRequest(BaseModel):
     condition: CardCondition | None = Field(None, description="New condition")
     language: str | None = Field(None, description="New language")
     is_foil: bool | None = Field(None, description="New foil status")
-    is_sideboard: bool | None = Field(None, description="New sideboard status")
     location_id: uuid.UUID | None = Field(None, description="New location ID (null to unlocate)")
-    deck_id: uuid.UUID | None = Field(None, description="New deck ID (null to remove from deck)")
     catalog_item_id: uuid.UUID | None = Field(None, description="Change the edition (catalog_item_id of same card)")
 
 
@@ -173,8 +165,9 @@ async def list_library(
 
     # Fetch card names from catalog_item in bulk
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryLocation
 
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
@@ -201,28 +194,6 @@ async def list_library(
         location_result = await session.execute(location_stmt)
         location_names = {row[0]: row[1] for row in location_result}
 
-    # Collect all deck_ids and fetch deck names + their location_ids in bulk
-    deck_ids = {item.deck_id for item in items if item.deck_id}
-    deck_names: dict[uuid.UUID, str] = {}
-    deck_location_ids: dict[uuid.UUID, uuid.UUID | None] = {}
-    if deck_ids:
-        deck_stmt = select(Deck.id, Deck.name, Deck.location_id).where(Deck.id.in_(deck_ids))
-        deck_result = await session.execute(deck_stmt)
-        for row in deck_result:
-            deck_names[row[0]] = row[1]
-            deck_location_ids[row[0]] = row[2]
-            # Also add deck's location_id to the set for fetching names
-            if row[2]:
-                location_ids.add(row[2])
-
-    # Fetch any additional location names for deck locations
-    if location_ids:
-        location_stmt = select(LibraryLocation.id, LibraryLocation.name).where(
-            LibraryLocation.id.in_(location_ids)
-        )
-        location_result = await session.execute(location_stmt)
-        location_names = {row[0]: row[1] for row in location_result}
-
     return LibraryListResponse(
         items=[
             LibraryItemResponse(
@@ -239,9 +210,6 @@ async def list_library(
                 notes=item.notes,
                 location_id=item.location_id,
                 location_name=location_names.get(item.location_id) if item.location_id else None,
-                deck_id=item.deck_id,
-                deck_name=deck_names.get(item.deck_id) if item.deck_id else None,
-                deck_location_name=location_names.get(deck_location_ids.get(item.deck_id)) if item.deck_id and deck_location_ids.get(item.deck_id) else None,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
@@ -273,8 +241,9 @@ async def get_items_by_canonical_names(
     by canonical_name.
     """
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryItem, LibraryLocation, Deck
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryItem, LibraryLocation
 
     # Get or create library to get library_id
     repo = LibraryRepository(session)
@@ -302,12 +271,9 @@ async def get_items_by_canonical_names(
     result = await session.execute(stmt)
     rows = result.all()
 
-    # Collect location and deck ids for bulk name lookup
+    # Collect location ids for bulk name lookup
     location_ids = {row[0].location_id for row in rows if row[0].location_id}
-    deck_ids = {row[0].deck_id for row in rows if row[0].deck_id}
-
     location_names: dict = {}
-    deck_names: dict = {}
 
     if location_ids:
         loc_stmt = select(LibraryLocation.id, LibraryLocation.name).where(
@@ -315,11 +281,6 @@ async def get_items_by_canonical_names(
         )
         loc_result = await session.execute(loc_stmt)
         location_names = {r[0]: r[1] for r in loc_result}
-
-    if deck_ids:
-        deck_stmt = select(Deck.id, Deck.name).where(Deck.id.in_(deck_ids))
-        deck_result = await session.execute(deck_stmt)
-        deck_names = {r[0]: r[1] for r in deck_result}
 
     items_data = []
     for item, canonical_name, set_code, set_name, collector_number, rarity, image_uri in rows:
@@ -336,8 +297,6 @@ async def get_items_by_canonical_names(
             "is_foil": item.is_foil,
             "location_id": str(item.location_id) if item.location_id else None,
             "location_name": location_names.get(item.location_id) if item.location_id else None,
-            "deck_id": str(item.deck_id) if item.deck_id else None,
-            "deck_name": deck_names.get(item.deck_id) if item.deck_id else None,
             "image_uri": image_uri,
             "created_at": item.created_at.isoformat() if item.created_at else "",
             "updated_at": item.updated_at.isoformat() if item.updated_at else "",
@@ -357,8 +316,9 @@ async def get_catalog_ids(
     Lightweight endpoint for semantic search: returns only the UUIDs
     of catalog items the user owns, without any card metadata.
     """
-    from library_service.db.models import LibraryItem
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryItem
 
     repo = LibraryRepository(session)
     library = await repo.get_or_create_library(tenant_id, user_id)
@@ -422,9 +382,7 @@ async def create_item(
         condition=request.condition.value,
         language=request.language,
         is_foil=request.is_foil,
-        is_sideboard=request.is_sideboard,
         location_id=request.location_id,
-        deck_id=request.deck_id,
     )
 
     # Create audit entry
@@ -446,8 +404,9 @@ async def create_item(
 
     # Fetch card name from catalog_item and location name
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryLocation
 
     card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == catalog_item_id)
     card_result = await session.execute(card_stmt)
@@ -462,20 +421,6 @@ async def create_item(
         location_result = await session.execute(location_stmt)
         location_name = location_result.scalar_one_or_none()
 
-    # Fetch deck name and deck's location if deck_id is set
-    deck_name = None
-    deck_location_name = None
-    if item.deck_id:
-        deck_stmt = select(Deck.name, Deck.location_id).where(Deck.id == item.deck_id)
-        deck_result = await session.execute(deck_stmt)
-        deck_row = deck_result.first()
-        if deck_row:
-            deck_name = deck_row[0]
-            if deck_row[1]:  # deck has a location
-                loc_stmt = select(LibraryLocation.name).where(LibraryLocation.id == deck_row[1])
-                loc_result = await session.execute(loc_stmt)
-                deck_location_name = loc_result.scalar_one_or_none()
-
     return LibraryItemResponse(
         id=item.id,
         catalog_item_id=item.catalog_item_id,
@@ -486,14 +431,10 @@ async def create_item(
         condition=card_condition_to_string(item.condition),
         language=item.language,
         is_foil=item.is_foil,
-        is_sideboard=item.is_sideboard,
         tags=item.tags or [],
         notes=item.notes,
         location_id=item.location_id,
         location_name=location_name,
-        deck_id=item.deck_id,
-        deck_name=deck_name,
-        deck_location_name=deck_location_name,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -529,8 +470,9 @@ async def get_item(
 
     # Fetch card name from catalog_item and location name
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryLocation
 
     card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
     card_result = await session.execute(card_stmt)
@@ -545,20 +487,6 @@ async def get_item(
         location_result = await session.execute(location_stmt)
         location_name = location_result.scalar_one_or_none()
 
-    # Fetch deck name and deck's location if deck_id is set
-    deck_name = None
-    deck_location_name = None
-    if item.deck_id:
-        deck_stmt = select(Deck.name, Deck.location_id).where(Deck.id == item.deck_id)
-        deck_result = await session.execute(deck_stmt)
-        deck_row = deck_result.first()
-        if deck_row:
-            deck_name = deck_row[0]
-            if deck_row[1]:  # deck has a location
-                loc_stmt = select(LibraryLocation.name).where(LibraryLocation.id == deck_row[1])
-                loc_result = await session.execute(loc_stmt)
-                deck_location_name = loc_result.scalar_one_or_none()
-
     return LibraryItemResponse(
         id=item.id,
         catalog_item_id=item.catalog_item_id,
@@ -569,14 +497,10 @@ async def get_item(
         condition=card_condition_to_string(item.condition),
         language=item.language,
         is_foil=item.is_foil,
-        is_sideboard=item.is_sideboard,
         tags=item.tags or [],
         notes=item.notes,
         location_id=item.location_id,
         location_name=location_name,
-        deck_id=item.deck_id,
-        deck_name=deck_name,
-        deck_location_name=deck_location_name,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -630,9 +554,6 @@ async def update_item(
     if request.location_id != item.location_id:
         delta["location_id"] = {"old": str(item.location_id) if item.location_id else None, "new": str(request.location_id) if request.location_id else None}
 
-    if request.deck_id != item.deck_id:
-        delta["deck_id"] = {"old": str(item.deck_id) if item.deck_id else None, "new": str(request.deck_id) if request.deck_id else None}
-
     if request.catalog_item_id is not None and request.catalog_item_id != item.catalog_item_id:
         delta["catalog_item_id"] = {"old": str(item.catalog_item_id), "new": str(request.catalog_item_id)}
 
@@ -640,8 +561,9 @@ async def update_item(
         # No changes - return current item
         # Fetch card name from catalog_item and location name
         from mtcg_common.db.catalog import CatalogItem
-        from library_service.db.models import LibraryLocation, Deck
         from sqlalchemy import select
+
+        from library_service.db.models import LibraryLocation
 
         card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
         card_result = await session.execute(card_stmt)
@@ -655,20 +577,6 @@ async def update_item(
             location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == item.location_id)
             location_result = await session.execute(location_stmt)
             location_name = location_result.scalar_one_or_none()
-
-        # Fetch deck name and deck's location if deck_id is set
-        deck_name = None
-        deck_location_name = None
-        if item.deck_id:
-            deck_stmt = select(Deck.name, Deck.location_id).where(Deck.id == item.deck_id)
-            deck_result = await session.execute(deck_stmt)
-            deck_row = deck_result.first()
-            if deck_row:
-                deck_name = deck_row[0]
-                if deck_row[1]:  # deck has a location
-                    loc_stmt = select(LibraryLocation.name).where(LibraryLocation.id == deck_row[1])
-                    loc_result = await session.execute(loc_stmt)
-                    deck_location_name = loc_result.scalar_one_or_none()
 
         return LibraryItemResponse(
             id=item.id,
@@ -684,9 +592,6 @@ async def update_item(
             notes=item.notes,
             location_id=item.location_id,
             location_name=location_name,
-            deck_id=item.deck_id,
-            deck_name=deck_name,
-            deck_location_name=deck_location_name,
             created_at=item.created_at.isoformat() if item.created_at else "",
             updated_at=item.updated_at.isoformat() if item.updated_at else "",
         )
@@ -699,9 +604,14 @@ async def update_item(
         language=request.language,
         is_foil=request.is_foil,
         location_id=request.location_id,
-        deck_id=request.deck_id,
         catalog_item_id=request.catalog_item_id,
     )
+
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Item {item_id} not found after update",
+        )
 
     # Create audit entry
     await repo.create_audit_entry(
@@ -718,8 +628,9 @@ async def update_item(
 
     # Fetch card name from catalog_item and location name
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryLocation
 
     card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == updated.catalog_item_id)
     card_result = await session.execute(card_stmt)
@@ -733,20 +644,6 @@ async def update_item(
         location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == updated.location_id)
         location_result = await session.execute(location_stmt)
         location_name = location_result.scalar_one_or_none()
-
-    # Fetch deck name and deck's location if deck_id is set
-    deck_name = None
-    deck_location_name = None
-    if updated.deck_id:
-        deck_stmt = select(Deck.name, Deck.location_id).where(Deck.id == updated.deck_id)
-        deck_result = await session.execute(deck_stmt)
-        deck_row = deck_result.first()
-        if deck_row:
-            deck_name = deck_row[0]
-            if deck_row[1]:  # deck has a location
-                loc_stmt = select(LibraryLocation.name).where(LibraryLocation.id == deck_row[1])
-                loc_result = await session.execute(loc_stmt)
-                deck_location_name = loc_result.scalar_one_or_none()
 
     return LibraryItemResponse(
         id=updated.id,
@@ -762,9 +659,6 @@ async def update_item(
         notes=updated.notes,
         location_id=updated.location_id,
         location_name=location_name,
-        deck_id=updated.deck_id,
-        deck_name=deck_name,
-        deck_location_name=deck_location_name,
         created_at=updated.created_at.isoformat() if updated.created_at else "",
         updated_at=updated.updated_at.isoformat() if updated.updated_at else "",
     )
@@ -884,9 +778,7 @@ async def batch_add_items(
                 condition=item_req.condition.value,
                 language=item_req.language,
                 is_foil=item_req.is_foil,
-                is_sideboard=item_req.is_sideboard,
                 location_id=item_req.location_id,
-                deck_id=item_req.deck_id,
             )
 
             if was_created:
@@ -1039,6 +931,13 @@ async def update_location(
     )
 
     await session.commit()
+
+    if location is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Location {location_id} not found after update",
+        )
+
     await session.refresh(location)
 
     return LocationResponse(
@@ -1143,8 +1042,9 @@ async def get_location_items(
 
     # Fetch card names from catalog_item in bulk
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryLocation, Deck
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryLocation
 
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
@@ -1171,28 +1071,6 @@ async def get_location_items(
         loc_result = await session.execute(loc_stmt)
         loc_names = {row[0]: row[1] for row in loc_result}
 
-    # Collect all deck_ids and fetch deck names + their location_ids in bulk
-    deck_ids = {item.deck_id for item in items if item.deck_id}
-    deck_names: dict[uuid.UUID, str] = {}
-    deck_location_ids: dict[uuid.UUID, uuid.UUID | None] = {}
-    if deck_ids:
-        deck_stmt = select(Deck.id, Deck.name, Deck.location_id).where(Deck.id.in_(deck_ids))
-        deck_result = await session.execute(deck_stmt)
-        for row in deck_result:
-            deck_names[row[0]] = row[1]
-            deck_location_ids[row[0]] = row[2]
-            # Also add deck's location_id to the set for fetching names
-            if row[2]:
-                loc_ids.add(row[2])
-
-    # Fetch any additional location names for deck locations
-    if loc_ids:
-        loc_stmt = select(LibraryLocation.id, LibraryLocation.name).where(
-            LibraryLocation.id.in_(loc_ids)
-        )
-        loc_result = await session.execute(loc_stmt)
-        loc_names = {row[0]: row[1] for row in loc_result}
-
     return LibraryListResponse(
         items=[
             LibraryItemResponse(
@@ -1209,9 +1087,6 @@ async def get_location_items(
                 notes=item.notes,
                 location_id=item.location_id,
                 location_name=loc_names.get(item.location_id) if item.location_id else None,
-                deck_id=item.deck_id,
-                deck_name=deck_names.get(item.deck_id) if item.deck_id else None,
-                deck_location_name=loc_names.get(deck_location_ids.get(item.deck_id)) if item.deck_id and deck_location_ids.get(item.deck_id) else None,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )

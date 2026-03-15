@@ -8,7 +8,6 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from library_service.api.dependencies import DbSession, TenantId, UserId
-from library_service.api.routes import LibraryItemResponse, LibraryListResponse
 from library_service.db.repository import LibraryRepository
 from library_service.deckbuilder import (
     DeckAnalyzer,
@@ -83,6 +82,37 @@ class DeckStatsResponse(BaseModel):
     item_count: int
     location_id: str | None
     is_archived: bool
+
+
+class DeckCardResponse(BaseModel):
+    """Carta en la lista del mazo con estado de disponibilidad."""
+
+    id: str
+    deck_id: str
+    catalog_item_id: str
+    preferred_print_id: str | None = None
+    quantity: int
+    is_sideboard: bool
+    card_name: str
+    type_line: str | None = None
+    mana_cost: str | None = None
+    cmc: float | None = None
+    image_uri: str | None = None
+    proxy_image_uri: str | None = None
+    owned_count: int
+    proxy_count: int
+    created_at: str
+    updated_at: str
+
+
+class DeckCardListResponse(BaseModel):
+    """Lista de cartas del mazo con totales."""
+
+    items: list[DeckCardResponse]
+    total: int
+    total_quantity: int
+    total_owned: int
+    total_proxies: int
 
 
 # ========================================
@@ -342,16 +372,16 @@ async def delete_deck(
     logger.info(f"Deleted deck {deck_id}")
 
 
-@router.get("/{deck_id}/items", response_model=LibraryListResponse)
+@router.get("/{deck_id}/items", response_model=DeckCardListResponse)
 async def get_deck_items(
     deck_id: uuid.UUID,
     session: DbSession,
     tenant_id: TenantId,
     user_id: UserId,
     page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(50, ge=1, le=100, description="Items per page"),
-) -> LibraryListResponse:
-    """Get all items in a deck.
+    limit: int = Query(100, ge=1, le=200, description="Items per page"),
+) -> DeckCardListResponse:
+    """Get all cards in a deck (alias de /{deck_id}/cards).
 
     Args:
         deck_id: Deck UUID
@@ -362,89 +392,30 @@ async def get_deck_items(
         limit: Items per page
 
     Returns:
-        List of items in the deck
+        List of DeckCards in the deck
 
     Raises:
         404: Deck not found
     """
     repo = LibraryRepository(session)
+    await _verify_deck_ownership(repo, deck_id, tenant_id, user_id)
 
-    # Verify ownership first
-    deck = await repo.get_deck(deck_id)
-    if deck is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Deck {deck_id} not found",
-        )
-
-    if str(deck.tenant_id) != str(tenant_id) or deck.user_id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Deck {deck_id} not found",
-        )
-
-    items, total = await repo.get_deck_items(
+    library = await repo.get_or_create_library(tenant_id, user_id)
+    items, total, total_owned, total_proxies = await repo.get_deck_cards(
         deck_id=deck_id,
+        library_id=library.id,
         page=page,
         limit=limit,
     )
 
-    # Fetch card names and images from catalog_item in bulk
-    from mtcg_common.db.catalog import CatalogItem
-    from sqlalchemy import select
+    total_quantity = sum(i["quantity"] for i in items)
 
-    from library_service.db.models import LibraryLocation, card_condition_to_string
-
-    # Collect all catalog_item_ids
-    catalog_ids = {item.catalog_item_id for item in items}
-
-    # Fetch all names and images in a single query
-    card_data: dict[uuid.UUID, tuple[str, str | None]] = {}
-    if catalog_ids:
-        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name, CatalogItem.image_uri).where(
-            CatalogItem.id.in_(catalog_ids)
-        )
-        card_result = await session.execute(card_stmt)
-        card_data = {row[0]: (row[1], row[2]) for row in card_result}
-
-    # Fetch deck's location name if deck has a location
-    deck_location_name = None
-    if deck.location_id:
-        loc_stmt = select(LibraryLocation.name).where(LibraryLocation.id == deck.location_id)
-        loc_result = await session.execute(loc_stmt)
-        deck_location_name = loc_result.scalar_one_or_none()
-
-    item_responses = []
-    for item in items:
-        card_name, image_uri = card_data.get(item.catalog_item_id, ("Unknown Card", None))
-        item_responses.append(
-            LibraryItemResponse(
-                id=item.id,
-                catalog_item_id=item.catalog_item_id,
-                catalog_card_id=str(item.catalog_item_id),
-                card_name=card_name,
-                image_uri=image_uri,
-                quantity=item.quantity,
-                condition=card_condition_to_string(item.condition),
-                language=item.language,
-                is_foil=item.is_foil,
-                tags=item.tags or [],
-                notes=item.notes,
-                location_id=item.location_id,
-                location_name=None,
-                deck_id=item.deck_id,
-                deck_name=deck.name,
-                deck_location_name=deck_location_name,
-                created_at=item.created_at.isoformat() if item.created_at else "",
-                updated_at=item.updated_at.isoformat() if item.updated_at else "",
-            )
-        )
-
-    return LibraryListResponse(
-        items=item_responses,
+    return DeckCardListResponse(
+        items=[DeckCardResponse(**i) for i in items],
         total=total,
-        page=page,
-        limit=limit,
+        total_quantity=total_quantity,
+        total_owned=total_owned,
+        total_proxies=total_proxies,
     )
 
 
@@ -622,37 +593,6 @@ class DeckCardUpdateRequest(BaseModel):
         None, description="Versión preferida para proxy (null = limpiar)"
     )
     clear_preferred_print: bool = Field(False, description="Si True, limpia preferred_print_id")
-
-
-class DeckCardResponse(BaseModel):
-    """Carta en la lista del mazo con estado de disponibilidad."""
-
-    id: str
-    deck_id: str
-    catalog_item_id: str
-    preferred_print_id: str | None = None
-    quantity: int
-    is_sideboard: bool
-    card_name: str
-    type_line: str | None = None
-    mana_cost: str | None = None
-    cmc: float | None = None
-    image_uri: str | None = None
-    proxy_image_uri: str | None = None
-    owned_count: int
-    proxy_count: int
-    created_at: str
-    updated_at: str
-
-
-class DeckCardListResponse(BaseModel):
-    """Lista de cartas del mazo con totales."""
-
-    items: list[DeckCardResponse]
-    total: int
-    total_quantity: int
-    total_owned: int
-    total_proxies: int
 
 
 async def _verify_deck_ownership(

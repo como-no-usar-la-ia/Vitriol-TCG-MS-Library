@@ -7,11 +7,11 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
+from mtcg_common.db.catalog import CatalogItem, GameFormat
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mtcg_common.db.catalog import CatalogItem, GameFormat
-from library_service.db.models import Deck, LibraryItem, UserLibrary
+from library_service.db.models import Deck, DeckCard, UserLibrary
 from library_service.db.repository import LibraryRepository
 from library_service.deckbuilder.format_rules import get_format_rules
 from library_service.services.rules_client import RulesServiceClient
@@ -147,11 +147,12 @@ class DeckSuggester:
             except Exception:
                 banned_cards = rules.banned_cards if rules else frozenset()
 
-        # Fetch deck items with catalog data
+        # Fetch deck composition from DeckCard (lista abstracta del mazo)
         items_stmt = (
-            select(LibraryItem, CatalogItem)
-            .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
-            .where(LibraryItem.deck_id == deck_id)
+            select(DeckCard, CatalogItem)
+            .join(CatalogItem, DeckCard.catalog_item_id == CatalogItem.id)
+            .where(DeckCard.deck_id == deck_id)
+            .where(DeckCard.is_sideboard.is_(False))
         )
         result = await self._session.execute(items_stmt)
         deck_items = result.all()
@@ -162,27 +163,21 @@ class DeckSuggester:
         total_cards = 0
         color_identity: set[str] = set()
 
-        for item, catalog in deck_items:
+        for deck_card, catalog in deck_items:
             current_cards.add(catalog.canonical_name)
             current_catalog_ids.add(str(catalog.id))
-            total_cards += item.quantity
+            total_cards += deck_card.quantity
             colors = catalog.get_color_identity() if hasattr(catalog, 'get_color_identity') else []
             color_identity.update(colors)
 
-        # Get library_id from first deck item or from deck's user
-        library_id = None
-        if deck_items:
-            library_id = deck_items[0][0].library_id
-        else:
-            # Deck is empty, find user's library
-            lib_stmt = select(UserLibrary).where(
-                UserLibrary.tenant_id == deck.tenant_id,
-                UserLibrary.user_id == deck.user_id,
-            )
-            lib_result = await self._session.execute(lib_stmt)
-            library = lib_result.scalar_one_or_none()
-            if library:
-                library_id = library.id
+        # Buscar library_id del usuario para calcular disponibilidad de cartas
+        lib_stmt = select(UserLibrary).where(
+            UserLibrary.tenant_id == deck.tenant_id,
+            UserLibrary.user_id == deck.user_id,
+        )
+        lib_result = await self._session.execute(lib_stmt)
+        library = lib_result.scalar_one_or_none()
+        library_id = library.id if library else None
 
         # Get collection availability
         collection_availability: dict[str, dict] = {}
@@ -313,8 +308,8 @@ class DeckSuggester:
             return suggestions
 
         # Query catalog for card info
-        from uuid import UUID as PyUUID
-        uuids = [PyUUID(cat_id) for cat_id in available_ids]
+        from uuid import UUID
+        uuids = [UUID(cat_id) for cat_id in available_ids]
 
         stmt = select(CatalogItem).where(CatalogItem.id.in_(uuids))
         if game_id is not None:
@@ -506,8 +501,6 @@ class DeckSuggester:
             if "Land" not in type_line:
                 cmc_sum += float(catalog.cmc or 0) * quantity
                 cmc_count += quantity
-
-        avg_cmc = cmc_sum / cmc_count if cmc_count > 0 else 0
 
         # Suggest based on gaps
         # Low creature count? Suggest creatures

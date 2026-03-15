@@ -246,33 +246,24 @@ class Deck(Base):
 class LibraryItem(Base):
     """Card item in user library.
 
-    A card can be:
-    - In a location (location_id set, deck_id NULL) - loose card in a container
-    - In a deck (deck_id set, location_id NULL) - card physically in a deck
-    - Unassigned (both NULL) - card not yet placed anywhere
+    Un LibraryItem representa posesión física de una carta.
+    Una carta puede estar:
+    - En una ubicación (location_id set) - carta suelta en un contenedor
+    - Sin ubicación (location_id NULL) - carta sin asignar
 
-    When in a deck:
-    - is_sideboard=False: main deck card
-    - is_sideboard=True: sideboard card
-
-    The effective physical location of a card in a deck is derived from deck.location_id.
+    La pertenencia a un mazo se gestiona vía DeckCard (tabla separada).
     """
 
     __tablename__ = "library_item"
     __table_args__ = (
         UniqueConstraint(
-            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id", "deck_id", "is_sideboard",
+            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id",
             name="uq_library_item_pile",
         ),
         CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
-        CheckConstraint(
-            "NOT (location_id IS NOT NULL AND deck_id IS NOT NULL)",
-            name="chk_library_item_single_placement",
-        ),
         Index("idx_library_item_library", "library_id"),
         Index("idx_library_item_catalog", "library_id", "catalog_item_id"),
         Index("idx_library_item_location", "location_id"),
-        Index("idx_library_item_deck", "deck_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
@@ -281,9 +272,6 @@ class LibraryItem(Base):
     )
     location_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("library_location.id", ondelete="SET NULL"), nullable=True,
-    )
-    deck_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("deck.id", ondelete="SET NULL"), nullable=True,
     )
 
     # Card identification - references catalog_item table (FK enforced at DB level,
@@ -301,9 +289,6 @@ class LibraryItem(Base):
     )
     language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     is_foil: Mapped[bool] = mapped_column(default=False, nullable=False)
-
-    # Deck-specific: is this in the main deck or sideboard?
-    is_sideboard: Mapped[bool] = mapped_column(default=False, nullable=False)
 
     # Tags and notes
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), nullable=False, default=[])

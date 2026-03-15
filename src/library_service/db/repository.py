@@ -293,8 +293,6 @@ class LibraryRepository:
         language: str,
         is_foil: bool,
         location_id: uuid.UUID | None = None,
-        deck_id: uuid.UUID | None = None,
-        is_sideboard: bool = False,
     ) -> LibraryItem | None:
         """Find existing item that matches the criteria.
 
@@ -307,8 +305,6 @@ class LibraryRepository:
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
-            deck_id: Deck UUID (optional)
-            is_sideboard: Sideboard status (only relevant when in a deck)
 
         Returns:
             LibraryItem instance or None
@@ -321,18 +317,12 @@ class LibraryRepository:
             cast(LibraryItem.condition, Integer) == condition_int,  # Cast to avoid SMALLINT type issues
             LibraryItem.language == language,
             LibraryItem.is_foil == is_foil,
-            LibraryItem.is_sideboard == is_sideboard,
         ]
 
         if location_id is not None:
             conditions.append(LibraryItem.location_id == location_id)
         else:
             conditions.append(LibraryItem.location_id.is_(None))
-
-        if deck_id is not None:
-            conditions.append(LibraryItem.deck_id == deck_id)
-        else:
-            conditions.append(LibraryItem.deck_id.is_(None))
 
         result = await self._session.execute(
             select(LibraryItem).where(and_(*conditions))
@@ -347,9 +337,7 @@ class LibraryRepository:
         condition: str = "near_mint",
         language: str = "en",
         is_foil: bool = False,
-        is_sideboard: bool = False,
         location_id: uuid.UUID | None = None,
-        deck_id: uuid.UUID | None = None,
         tags: list[str] | None = None,
         notes: str | None = None,
         purchase_price: int | None = None,
@@ -367,9 +355,7 @@ class LibraryRepository:
             condition: Card condition
             language: Card language
             is_foil: Foil status
-            is_sideboard: Sideboard status (only relevant when deck_id is set)
             location_id: Location UUID (optional)
-            deck_id: Deck UUID (optional, mutually exclusive with location_id)
             tags: List of tags (optional)
             notes: User notes (optional)
             purchase_price: Purchase price in cents (optional)
@@ -385,8 +371,6 @@ class LibraryRepository:
             language=language,
             is_foil=is_foil,
             location_id=location_id,
-            deck_id=deck_id,
-            is_sideboard=is_sideboard,
         )
 
         if existing:
@@ -405,13 +389,11 @@ class LibraryRepository:
             item = LibraryItem(
                 library_id=library_id,
                 location_id=location_id,
-                deck_id=deck_id,
                 catalog_item_id=catalog_item_id,
                 quantity=quantity,
                 condition=condition_int,
                 language=language,
                 is_foil=is_foil,
-                is_sideboard=is_sideboard,
                 tags=tags or [],
                 notes=notes,
                 purchase_price=purchase_price,
@@ -445,8 +427,8 @@ class LibraryRepository:
 
         for key, value in updates.items():
             if hasattr(item, key):
-                # Skip None values for non-nullable fields (except location_id and deck_id which can be None)
-                if value is None and key not in ("location_id", "deck_id"):
+                # Skip None values for non-nullable fields (except location_id which can be None)
+                if value is None and key not in ("location_id",):
                     current_value = getattr(item, key)
                     # Don't set None for non-nullable fields
                     if current_value is not None:
@@ -669,33 +651,11 @@ class LibraryRepository:
 
         counts: dict[uuid.UUID | None, int] = {row[0]: row[1] for row in direct_result}
 
-        # Count items in decks that have a location_id
-        # Join LibraryItem with Deck to get deck's location_id
-        deck_items_result = await self._session.execute(
-            select(Deck.location_id, func.count(LibraryItem.id))
-            .select_from(LibraryItem)
-            .join(Deck, LibraryItem.deck_id == Deck.id)
-            .where(LibraryItem.library_id == library_id)
-            .where(LibraryItem.deck_id.isnot(None))
-            .where(Deck.location_id.isnot(None))
-            .group_by(Deck.location_id)
-        )
-
-        # Add deck items to counts
-        for row in deck_items_result:
-            loc_id = row[0]
-            count = row[1]
-            if loc_id in counts:
-                counts[loc_id] += count
-            else:
-                counts[loc_id] = count
-
-        # Count items with no location (neither direct nor via deck)
+        # Count items with no location assigned
         unlocated_result = await self._session.execute(
             select(func.count(LibraryItem.id))
             .where(LibraryItem.library_id == library_id)
             .where(LibraryItem.location_id.is_(None))
-            .where(LibraryItem.deck_id.is_(None))
         )
         unlocated_count = unlocated_result.scalar() or 0
         if unlocated_count > 0:
@@ -920,14 +880,14 @@ class LibraryRepository:
         Returns:
             Deck instance with card_count calculated from actual items, or None
         """
-        # Subquery to calculate actual card_count
+        # Subquery: card_count desde DeckCard (lista abstracta del mazo)
         card_count_subquery = (
             select(
-                LibraryItem.deck_id,
-                func.coalesce(func.sum(LibraryItem.quantity), 0).label("actual_card_count")
+                DeckCard.deck_id,
+                func.coalesce(func.sum(DeckCard.quantity), 0).label("actual_card_count")
             )
-            .where(LibraryItem.deck_id == deck_id)
-            .group_by(LibraryItem.deck_id)
+            .where(DeckCard.deck_id == deck_id)
+            .group_by(DeckCard.deck_id)
             .subquery()
         )
 
@@ -985,14 +945,13 @@ class LibraryRepository:
         if not include_archived and is_archived is not None:
             conditions.append(Deck.is_archived == is_archived)
 
-        # Subquery to calculate actual card_count from library items
+        # Subquery: card_count desde DeckCard (lista abstracta del mazo)
         card_count_subquery = (
             select(
-                LibraryItem.deck_id,
-                func.coalesce(func.sum(LibraryItem.quantity), 0).label("actual_card_count")
+                DeckCard.deck_id,
+                func.coalesce(func.sum(DeckCard.quantity), 0).label("actual_card_count")
             )
-            .where(LibraryItem.deck_id.isnot(None))
-            .group_by(LibraryItem.deck_id)
+            .group_by(DeckCard.deck_id)
             .subquery()
         )
 
@@ -1085,8 +1044,8 @@ class LibraryRepository:
         deck_id: uuid.UUID,
         page: int = 1,
         limit: int = 50,
-    ) -> tuple[list[LibraryItem], int]:
-        """Get all items in a deck.
+    ) -> tuple[list[DeckCard], int]:
+        """Get all cards in a deck (DeckCard — lista abstracta).
 
         Args:
             deck_id: Deck UUID
@@ -1094,28 +1053,20 @@ class LibraryRepository:
             limit: Items per page
 
         Returns:
-            Tuple of (items, total count)
+            Tuple of (deck_cards, total count)
         """
         # Count query
         count_result = await self._session.execute(
-            select(func.count(LibraryItem.id)).where(LibraryItem.deck_id == deck_id)
+            select(func.count(DeckCard.id)).where(DeckCard.deck_id == deck_id)
         )
         total = count_result.scalar() or 0
 
-        # Items query with catalog join for card info
-        if CatalogItem is not None:
-            query = (
-                select(LibraryItem)
-                .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
-                .where(LibraryItem.deck_id == deck_id)
-                .order_by(desc(LibraryItem.created_at))
-            )
-        else:
-            query = (
-                select(LibraryItem)
-                .where(LibraryItem.deck_id == deck_id)
-                .order_by(desc(LibraryItem.created_at))
-            )
+        # DeckCard query
+        query = (
+            select(DeckCard)
+            .where(DeckCard.deck_id == deck_id)
+            .order_by(DeckCard.is_sideboard, desc(DeckCard.created_at))
+        )
 
         query = query.offset((page - 1) * limit).limit(limit)
         result = await self._session.execute(query)
@@ -1136,20 +1087,20 @@ class LibraryRepository:
         if deck is None:
             return None
 
-        # Get item count and card count
+        # Contar DeckCards (lista abstracta del mazo)
         result = await self._session.execute(
             select(
-                func.count(LibraryItem.id).label("item_count"),
-                func.coalesce(func.sum(LibraryItem.quantity), 0).label("card_count"),
-            ).where(LibraryItem.deck_id == deck_id)
+                func.count(DeckCard.id).label("item_count"),
+                func.coalesce(func.sum(DeckCard.quantity), 0).label("card_count"),
+            ).where(DeckCard.deck_id == deck_id)
         )
         row = result.one()
 
         return {
             "deck_id": str(deck_id),
             "name": deck.name,
-            "card_count": deck.card_count,  # From denormalized field (trigger-updated)
-            "actual_card_count": row.card_count,  # From actual items
+            "card_count": row.card_count,
+            "actual_card_count": row.card_count,
             "item_count": row.item_count,
             "location_id": str(deck.location_id) if deck.location_id else None,
             "is_archived": deck.is_archived,
@@ -1162,95 +1113,39 @@ class LibraryRepository:
     ) -> dict[str, dict]:
         """Obtiene disponibilidad de cartas en la colección.
 
-        Calcula cuántas copias de cada carta tiene el usuario, divididas en:
-        - available: copias sin deck_id (pueden agregarse directamente)
-        - in_decks: copias en otros mazos con referencia al mazo
+        Calcula cuántas copias de cada carta tiene el usuario en su inventario.
+        Después de eliminar deck_id de library_item, todas las cartas del inventario
+        se consideran disponibles (sin asignación a mazo).
 
         Args:
             library_id: Library UUID
-            exclude_deck_id: Deck UUID a excluir del conteo (el mazo actual)
+            exclude_deck_id: Ignorado (mantenido por compatibilidad de firma)
 
         Returns:
             {catalog_item_id: {
                 "total": 5,
-                "available": 2,
-                "in_decks": [{"deck_id": "...", "deck_name": "ABC", "quantity": 3}]
+                "available": 5,
+                "in_decks": []
             }}
         """
-        # Query for items without deck_id (available)
-        available_result = await self._session.execute(
+        # Todas las cartas del inventario son "disponibles" (sin deck assignment)
+        result_rows = await self._session.execute(
             select(
                 LibraryItem.catalog_item_id,
-                func.coalesce(func.sum(LibraryItem.quantity), 0).label("available")
+                func.coalesce(func.sum(LibraryItem.quantity), 0).label("total")
             )
             .where(LibraryItem.library_id == library_id)
-            .where(LibraryItem.deck_id.is_(None))
             .group_by(LibraryItem.catalog_item_id)
         )
-        available_counts: dict[uuid.UUID, int] = {
-            row[0]: row[1] for row in available_result
-        }
 
-        # Query for items in decks with deck info
-        deck_items_query = (
-            select(
-                LibraryItem.catalog_item_id,
-                LibraryItem.deck_id,
-                Deck.name.label("deck_name"),
-                func.coalesce(func.sum(LibraryItem.quantity), 0).label("quantity")
-            )
-            .join(Deck, LibraryItem.deck_id == Deck.id)
-            .where(LibraryItem.library_id == library_id)
-            .where(LibraryItem.deck_id.isnot(None))
-        )
-
-        if exclude_deck_id is not None:
-            deck_items_query = deck_items_query.where(
-                LibraryItem.deck_id != exclude_deck_id
-            )
-
-        deck_items_query = deck_items_query.group_by(
-            LibraryItem.catalog_item_id, LibraryItem.deck_id, Deck.name
-        )
-
-        deck_items_result = await self._session.execute(deck_items_query)
-
-        # Build the result dict
-        result: dict[str, dict] = {}
-
-        # Process available items
-        for catalog_id, available in available_counts.items():
-            cat_id_str = str(catalog_id)
-            result[cat_id_str] = {
-                "total": available,
-                "available": available,
+        return {
+            str(row[0]): {
+                "total": row[1],
+                "available": row[1],
                 "in_decks": [],
             }
-
-        # Process items in decks
-        for row in deck_items_result:
-            catalog_id = row.catalog_item_id
-            deck_id = row.deck_id
-            deck_name = row.deck_name
-            quantity = row.quantity
-
-            cat_id_str = str(catalog_id)
-
-            if cat_id_str not in result:
-                result[cat_id_str] = {
-                    "total": 0,
-                    "available": 0,
-                    "in_decks": [],
-                }
-
-            result[cat_id_str]["total"] += quantity
-            result[cat_id_str]["in_decks"].append({
-                "deck_id": str(deck_id),
-                "deck_name": deck_name,
-                "quantity": quantity,
-            })
-
-        return result
+            for row in result_rows
+        }
 
     # ========================================================================
     # DeckCard — lista abstracta del mazo (desacoplada del inventario físico)
@@ -1314,8 +1209,8 @@ class LibraryRepository:
     ) -> tuple[list[dict], int, int, int]:
         """Listar cartas del mazo con owned_count y proxy_count calculados.
 
-        Calcula owned_count como LibraryItems del usuario con el mismo canonical_name
-        que no estén asignados a ningún mazo (deck_id IS NULL).
+        Calcula owned_count como LibraryItems del usuario con el mismo canonical_name.
+        Todas las cartas del inventario se consideran disponibles.
 
         Returns:
             Tupla de (items, total, total_owned, total_proxies)
@@ -1325,7 +1220,7 @@ class LibraryRepository:
 
         from sqlalchemy.orm import aliased
 
-        # Cartas disponibles en el inventario del usuario, agrupadas por canonical_name
+        # Cartas en el inventario del usuario, agrupadas por canonical_name
         owned_subq = (
             select(
                 CatalogItem.canonical_name.label("canonical_name"),
@@ -1333,7 +1228,6 @@ class LibraryRepository:
             )
             .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
             .where(LibraryItem.library_id == library_id)
-            .where(LibraryItem.deck_id.is_(None))
             .group_by(CatalogItem.canonical_name)
             .subquery()
         )

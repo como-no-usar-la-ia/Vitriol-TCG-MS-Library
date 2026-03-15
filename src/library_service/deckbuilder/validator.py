@@ -4,11 +4,11 @@ import logging
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from mtcg_common.db.catalog import CatalogItem, GameFormat
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mtcg_common.db.catalog import CatalogItem, GameFormat
-from library_service.db.models import Deck, LibraryItem
+from library_service.db.models import Deck, DeckCard
 from library_service.deckbuilder.format_rules import (
     FormatRules,
     get_format_rules,
@@ -16,8 +16,6 @@ from library_service.deckbuilder.format_rules import (
 )
 from library_service.deckbuilder.stats import build_stats_dict
 from library_service.services.rules_client import RulesServiceClient, RulesServiceError
-
-from library_service.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -111,32 +109,31 @@ class DeckValidator:
                 )],
             )
 
-        # Fetch deck items with catalog data
+        # Fetch deck composition from DeckCard (lista abstracta del mazo)
         items_stmt = (
-            select(LibraryItem, CatalogItem)
-            .join(CatalogItem, LibraryItem.catalog_item_id == CatalogItem.id)
-            .where(LibraryItem.deck_id == deck_id)
+            select(DeckCard, CatalogItem)
+            .join(CatalogItem, DeckCard.catalog_item_id == CatalogItem.id)
+            .where(DeckCard.deck_id == deck_id)
+            .where(DeckCard.is_sideboard.is_(False))
         )
         result = await self._session.execute(items_stmt)
         deck_items = result.all()
 
         # Build card data structure
-        cards: dict[str, dict] = {}  # canonical_name -> {quantity, card_info}
+        cards: dict[str, dict] = {}  # canonical_name -> {quantity, catalog}
         total_cards = 0
         commander_name: str | None = None
         commander_catalog: CatalogItem | None = None
 
-        for item, catalog in deck_items:
+        for deck_card, catalog in deck_items:
             name = catalog.canonical_name
             if name not in cards:
                 cards[name] = {
                     "quantity": 0,
                     "catalog": catalog,
-                    "item_ids": [],
                 }
-            cards[name]["quantity"] += item.quantity
-            cards[name]["item_ids"].append(item.id)
-            total_cards += item.quantity
+            cards[name]["quantity"] += deck_card.quantity
+            total_cards += deck_card.quantity
 
             # Check for commander
             if deck.commander_id and catalog.id == deck.commander_id:
