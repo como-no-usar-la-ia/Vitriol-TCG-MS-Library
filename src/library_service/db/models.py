@@ -4,27 +4,27 @@ import datetime
 import uuid
 from enum import IntEnum
 
+# Import shared models from mtcg_common
+# OutboxEvent y ProcessedEvent se re-exportan desde este módulo via __init__.py
+from mtcg_common.db.models import Base, OutboxEvent, ProcessedEvent  # noqa: F401
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
-    Integer,
     Index,
-    Numeric,
+    Integer,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
-    UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID as PG_UUID, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
-
-# Import shared models from mtcg_common
-from mtcg_common.db.models import Base, OutboxEvent, ProcessedEvent, OutboxPoison
 
 
 class CardCondition(IntEnum):
@@ -330,6 +330,73 @@ class LibraryItem(Base):
         return (
             f"<LibraryItem(id={self.id}, catalog_item_id={self.catalog_item_id}, "
             f"quantity={self.quantity})>"
+        )
+
+
+class DeckCard(Base):
+    """Carta en la lista de un mazo (decklist).
+
+    Representa "quiero esta carta en mi mazo" independientemente de si el usuario
+    posee físicamente una copia. Desacoplado de LibraryItem (inventario físico).
+
+    La disponibilidad real se calcula cruzando con LibraryItem por canonical_name:
+        proxy_count = MAX(0, quantity - owned_count)
+    donde owned_count = cartas físicas del usuario no asignadas a otros mazos.
+
+    preferred_print_id permite elegir una versión/arte distinta para imprimir el
+    proxy (puede diferir de catalog_item_id que es la carta canónica para reglas).
+    """
+
+    __tablename__ = "deck_card"
+    __table_args__ = (
+        UniqueConstraint(
+            "deck_id", "catalog_item_id", "is_sideboard",
+            name="uq_deck_card_per_deck",
+        ),
+        CheckConstraint("quantity >= 1", name="chk_deck_card_quantity_min"),
+        CheckConstraint("quantity <= 99", name="chk_deck_card_quantity_max"),
+        Index("idx_deck_card_deck_id", "deck_id"),
+        Index("idx_deck_card_catalog", "deck_id", "catalog_item_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("uuid_generate_v4()"),
+    )
+    deck_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("deck.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # FK no declarada a catalog_item: pertenece a otro servicio (catalog).
+    # Integridad referencial garantizada a nivel de aplicación.
+    catalog_item_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        nullable=False,
+    )
+    # Versión preferida para impresión de proxy. NULL → usar catalog_item_id.
+    preferred_print_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        nullable=True,
+    )
+    quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_sideboard: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<DeckCard(id={self.id}, deck_id={self.deck_id}, "
+            f"catalog_item_id={self.catalog_item_id}, quantity={self.quantity})>"
         )
 
 
