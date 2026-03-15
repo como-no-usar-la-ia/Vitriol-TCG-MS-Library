@@ -11,9 +11,9 @@ from library_service.api.dependencies import DbSession, TenantId, UserId
 from library_service.api.routes import LibraryItemResponse, LibraryListResponse
 from library_service.db.repository import LibraryRepository
 from library_service.deckbuilder import (
-    DeckValidator,
     DeckAnalyzer,
     DeckSuggester,
+    DeckValidator,
 )
 
 logger = logging.getLogger(__name__)
@@ -391,8 +391,9 @@ async def get_deck_items(
 
     # Fetch card names and images from catalog_item in bulk
     from mtcg_common.db.catalog import CatalogItem
-    from library_service.db.models import LibraryLocation, card_condition_to_string
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryLocation, card_condition_to_string
 
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
@@ -485,7 +486,7 @@ async def get_deck_stats(
         )
 
     stats = await repo.get_deck_stats(deck_id)
-    return DeckStatsResponse(**stats)
+    return DeckStatsResponse.model_validate(stats)
 
 
 # ========================================
@@ -595,6 +596,245 @@ class SuggestDeckResponse(BaseModel):
     mana_curve_suggestions: list[SuggestedCardResponse] = []
     color_balance_suggestions: list[SuggestedCardResponse] = []
     archetype_suggestions: list[SuggestedCardResponse] = []
+
+
+# ========================================
+# DeckCard CRUD Endpoints
+# ========================================
+
+
+class DeckCardCreateRequest(BaseModel):
+    """Request para agregar una carta a la lista del mazo."""
+
+    catalog_item_id: uuid.UUID = Field(..., description="UUID del CatalogItem (versión canónica)")
+    quantity: int = Field(1, ge=1, le=99, description="Cantidad de copias")
+    is_sideboard: bool = Field(False, description="True si va al sideboard")
+    preferred_print_id: uuid.UUID | None = Field(
+        None, description="UUID del CatalogItem preferido para impresión de proxy"
+    )
+
+
+class DeckCardUpdateRequest(BaseModel):
+    """Request para actualizar una carta de la lista del mazo."""
+
+    quantity: int | None = Field(None, ge=1, le=99, description="Nueva cantidad")
+    preferred_print_id: uuid.UUID | None = Field(
+        None, description="Versión preferida para proxy (null = limpiar)"
+    )
+    clear_preferred_print: bool = Field(False, description="Si True, limpia preferred_print_id")
+
+
+class DeckCardResponse(BaseModel):
+    """Carta en la lista del mazo con estado de disponibilidad."""
+
+    id: str
+    deck_id: str
+    catalog_item_id: str
+    preferred_print_id: str | None = None
+    quantity: int
+    is_sideboard: bool
+    card_name: str
+    type_line: str | None = None
+    mana_cost: str | None = None
+    cmc: float | None = None
+    image_uri: str | None = None
+    proxy_image_uri: str | None = None
+    owned_count: int
+    proxy_count: int
+    created_at: str
+    updated_at: str
+
+
+class DeckCardListResponse(BaseModel):
+    """Lista de cartas del mazo con totales."""
+
+    items: list[DeckCardResponse]
+    total: int
+    total_quantity: int
+    total_owned: int
+    total_proxies: int
+
+
+async def _verify_deck_ownership(
+    repo: LibraryRepository,
+    deck_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    user_id: str,
+) -> Any:
+    """Verificar que el deck existe y pertenece al usuario. Retorna el deck."""
+    deck = await repo.get_deck(deck_id)
+    if deck is None or str(deck.tenant_id) != str(tenant_id) or deck.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deck {deck_id} not found",
+        )
+    return deck
+
+
+@router.post("/{deck_id}/cards", response_model=DeckCardResponse, status_code=status.HTTP_201_CREATED)
+async def add_deck_card(
+    deck_id: uuid.UUID,
+    request: DeckCardCreateRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> DeckCardResponse:
+    """Agregar una carta a la lista del mazo.
+
+    Si la carta ya está en el mazo con el mismo is_sideboard, incrementa quantity.
+    """
+    repo = LibraryRepository(session)
+    await _verify_deck_ownership(repo, deck_id, tenant_id, user_id)
+
+    deck_card = await repo.create_deck_card(
+        deck_id=deck_id,
+        catalog_item_id=request.catalog_item_id,
+        quantity=request.quantity,
+        is_sideboard=request.is_sideboard,
+        preferred_print_id=request.preferred_print_id,
+    )
+    await session.commit()
+
+    library = await repo.get_or_create_library(tenant_id, user_id)
+    items, _, _, _ = await repo.get_deck_cards(
+        deck_id=deck_id,
+        library_id=library.id,
+        page=1,
+        limit=1,
+    )
+    # Filtrar el item recién creado
+    for item in items:
+        if item["id"] == str(deck_card.id):
+            return DeckCardResponse(**item)
+
+    # Fallback sin owned_count si no se encontró en la lista (raro)
+    return DeckCardResponse(
+        id=str(deck_card.id),
+        deck_id=str(deck_card.deck_id),
+        catalog_item_id=str(deck_card.catalog_item_id),
+        preferred_print_id=str(deck_card.preferred_print_id) if deck_card.preferred_print_id else None,
+        quantity=deck_card.quantity,
+        is_sideboard=deck_card.is_sideboard,
+        card_name="",
+        owned_count=0,
+        proxy_count=deck_card.quantity,
+        created_at=deck_card.created_at.isoformat() if deck_card.created_at else "",
+        updated_at=deck_card.updated_at.isoformat() if deck_card.updated_at else "",
+    )
+
+
+@router.get("/{deck_id}/cards", response_model=DeckCardListResponse)
+async def list_deck_cards(
+    deck_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+    is_sideboard: bool | None = Query(None, description="Filtrar por main deck (false) o sideboard (true)"),
+    only_proxies: bool = Query(False, description="Solo cartas con proxy_count > 0"),
+    page: int = Query(1, ge=1, description="Número de página"),
+    limit: int = Query(100, ge=1, le=200, description="Items por página"),
+) -> DeckCardListResponse:
+    """Listar cartas del mazo con estado de disponibilidad (owned_count, proxy_count)."""
+    repo = LibraryRepository(session)
+    await _verify_deck_ownership(repo, deck_id, tenant_id, user_id)
+
+    library = await repo.get_or_create_library(tenant_id, user_id)
+    items, total, total_owned, total_proxies = await repo.get_deck_cards(
+        deck_id=deck_id,
+        library_id=library.id,
+        is_sideboard=is_sideboard,
+        only_proxies=only_proxies,
+        page=page,
+        limit=limit,
+    )
+
+    total_quantity = sum(i["quantity"] for i in items)
+
+    return DeckCardListResponse(
+        items=[DeckCardResponse(**i) for i in items],
+        total=total,
+        total_quantity=total_quantity,
+        total_owned=total_owned,
+        total_proxies=total_proxies,
+    )
+
+
+@router.patch("/{deck_id}/cards/{card_id}", response_model=DeckCardResponse)
+async def update_deck_card(
+    deck_id: uuid.UUID,
+    card_id: uuid.UUID,
+    request: DeckCardUpdateRequest,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> DeckCardResponse:
+    """Actualizar cantidad o arte de proxy de una carta en el mazo."""
+    repo = LibraryRepository(session)
+    await _verify_deck_ownership(repo, deck_id, tenant_id, user_id)
+
+    deck_card = await repo.get_deck_card(card_id)
+    if deck_card is None or deck_card.deck_id != deck_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"DeckCard {card_id} not found in deck {deck_id}",
+        )
+
+    updated = await repo.update_deck_card(
+        deck_card_id=card_id,
+        quantity=request.quantity,
+        preferred_print_id=request.preferred_print_id,
+        clear_preferred_print=request.clear_preferred_print,
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DeckCard not found")
+
+    await session.commit()
+
+    library = await repo.get_or_create_library(tenant_id, user_id)
+    items, _, _, _ = await repo.get_deck_cards(deck_id=deck_id, library_id=library.id, page=1, limit=200)
+    for item in items:
+        if item["id"] == str(card_id):
+            return DeckCardResponse(**item)
+
+    return DeckCardResponse(
+        id=str(updated.id),
+        deck_id=str(updated.deck_id),
+        catalog_item_id=str(updated.catalog_item_id),
+        preferred_print_id=str(updated.preferred_print_id) if updated.preferred_print_id else None,
+        quantity=updated.quantity,
+        is_sideboard=updated.is_sideboard,
+        card_name="",
+        owned_count=0,
+        proxy_count=updated.quantity,
+        created_at=updated.created_at.isoformat() if updated.created_at else "",
+        updated_at=updated.updated_at.isoformat() if updated.updated_at else "",
+    )
+
+
+@router.delete("/{deck_id}/cards/{card_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_deck_card(
+    deck_id: uuid.UUID,
+    card_id: uuid.UUID,
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+) -> None:
+    """Eliminar una carta de la lista del mazo."""
+    repo = LibraryRepository(session)
+    await _verify_deck_ownership(repo, deck_id, tenant_id, user_id)
+
+    deck_card = await repo.get_deck_card(card_id)
+    if deck_card is None or deck_card.deck_id != deck_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"DeckCard {card_id} not found in deck {deck_id}",
+        )
+
+    deleted = await repo.delete_deck_card(card_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DeckCard not found")
+
+    await session.commit()
 
 
 @router.post("/{deck_id}/validate", response_model=ValidateDeckResponse)
@@ -785,7 +1025,7 @@ async def get_deck_suggestions(
             detail=f"Deck {deck_id} suggestions failed",
         )
 
-    def to_card_response(s):
+    def to_card_response(s: Any) -> SuggestedCardResponse:
         return SuggestedCardResponse(
             card_name=s.card_name,
             catalog_item_id=s.catalog_item_id,
