@@ -85,6 +85,7 @@ def make_catalog_item(
     colors: list[str] | None = None,
     color_identity: list[str] | None = None,
     mana_cost: str = "{R}",
+    oracle_text: str = "",
 ) -> MagicMock:
     """Factory to create catalog item mocks."""
     item = MagicMock()
@@ -93,6 +94,7 @@ def make_catalog_item(
     item.type_line = type_line
     item.mana_cost = mana_cost
     item.cmc = cmc
+    item.oracle_text = oracle_text
     item.image_uri = f"https://example.com/{name.lower().replace(' ', '-')}.jpg"
     item.game = "mtg"
     item.get_colors = MagicMock(return_value=colors or [])
@@ -1098,7 +1100,22 @@ class TestDeckAnalyzer:
 
 
 class TestDeckSuggester:
-    """Tests for DeckSuggester class."""
+    """Tests for DeckSuggester class.
+
+    Los tests de esta clase usan heurísticas locales como fallback.
+    El Vector Service se mockea como no disponible via autouse fixture.
+    """
+
+    @pytest.fixture(autouse=True)
+    def mock_vector_unavailable(self, monkeypatch: Any) -> None:
+        """Mockear VectorServiceClient como no disponible para todos los tests de esta clase."""
+        from library_service.services.vector_client import VectorServiceError
+        import library_service.deckbuilder.suggester as suggester_module
+
+        def _raise(*args: Any, **kwargs: Any) -> None:
+            raise VectorServiceError("Vector Service no disponible en tests")
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", _raise)
 
     @pytest.mark.asyncio
     async def test_suggest_deck_not_found(
@@ -1420,3 +1437,432 @@ class TestSuggestedCard:
         )
 
         assert card.category == SuggestionCategory.STAPLE
+
+
+# ================================================================================
+# Tests para búsqueda semántica del DeckSuggester
+# ================================================================================
+
+
+class TestDeckSuggesterSemantic:
+    """Tests para la integración con Vector Service del DeckSuggester.
+
+    Estos tests mockean VectorServiceClient con respuestas controladas
+    para verificar el flujo semántico completo.
+    """
+
+    def _make_vector_item(
+        self,
+        catalog_id: str,
+        name: str,
+        similarity: float = 0.85,
+        type_line: str = "Creature",
+        mana_cost: str = "{2}{G}",
+    ) -> dict:
+        return {
+            "id": catalog_id,
+            "canonical_name": name,
+            "similarity": similarity,
+            "type_line": type_line,
+            "mana_cost": mana_cost,
+            "image_uri": f"https://img.example.com/{name.lower().replace(' ', '-')}.jpg",
+            "set_code": "ELD",
+            "rarity": "rare",
+        }
+
+    @pytest.mark.asyncio
+    async def test_uses_commander_oracle_as_query(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """VectorServiceClient.search recibe el oracle text del comandante."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        phage_oracle = (
+            "Phage the Untouchable can't be countered. "
+            "When Phage the Untouchable deals combat damage to a player, "
+            "that player loses the game."
+        )
+        commander_id = uuid.uuid4()
+        sample_deck.format_id = None
+        sample_deck.commander_id = commander_id
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        phage = make_catalog_item(
+            "Phage the Untouchable",
+            type_line="Legendary Creature — Avatar Minion",
+            cmc=7.0,
+            colors=["B"],
+            oracle_text=phage_oracle,
+        )
+        phage.id = commander_id
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[])
+
+        mock_commander = MagicMock()
+        mock_commander.scalar_one_or_none = MagicMock(return_value=phage)
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        # Orden: deck items → lib_stmt → commander lookup (en _build_queries)
+        mock_session.execute = AsyncMock(
+            side_effect=[mock_deck_items, mock_lib, mock_commander]
+        )
+
+        captured_queries: list[str] = []
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            captured_queries.append(query)
+            return []
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        await suggester.suggest(uuid.uuid4())
+
+        assert len(captured_queries) >= 1
+        assert "Phage" in captured_queries[0] or "combat damage" in captured_queries[0]
+
+    @pytest.mark.asyncio
+    async def test_oracle_text_cleaned_before_query(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """El reminder text entre paréntesis se elimina del oracle text."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        oracle_with_reminder = (
+            "Flying (This creature can only be blocked by creatures with flying or reach). "
+            "When this creature enters the battlefield, draw a card."
+        )
+        commander_id = uuid.uuid4()
+        sample_deck.format_id = None
+        sample_deck.commander_id = commander_id
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        commander = make_catalog_item(
+            "Test Commander",
+            type_line="Legendary Creature",
+            colors=["U", "W"],
+            oracle_text=oracle_with_reminder,
+        )
+        commander.id = commander_id
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[])
+
+        mock_commander_result = MagicMock()
+        mock_commander_result.scalar_one_or_none = MagicMock(return_value=commander)
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        # Orden: deck items → lib_stmt → commander lookup (en _build_queries)
+        mock_session.execute = AsyncMock(
+            side_effect=[mock_deck_items, mock_lib, mock_commander_result]
+        )
+
+        captured_queries: list[str] = []
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            captured_queries.append(query)
+            return []
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        await suggester.suggest(uuid.uuid4())
+
+        assert len(captured_queries) >= 1
+        assert "This creature can only be blocked" not in captured_queries[0]
+        assert "enters the battlefield" in captured_queries[0]
+
+    @pytest.mark.asyncio
+    async def test_multi_query_bonus_raises_score(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """Una carta que aparece en 2 queries tiene score mayor que una que aparece en 1."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        sample_deck.format_id = None
+        sample_deck.commander_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        cat1 = make_catalog_item(
+            "Llanowar Elves", type_line="Creature — Elf", cmc=1.0, colors=["G"],
+            oracle_text="{T}: Add {G}.",
+        )
+        cat2 = make_catalog_item(
+            "Birds of Paradise", type_line="Creature — Bird", cmc=1.0, colors=["G"],
+            oracle_text="{T}: Add one mana of any color.",
+        )
+        item1 = make_library_item(cat1, quantity=4)
+        item2 = make_library_item(cat2, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(item1, cat1), (item2, cat2)])
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        mock_session.execute = AsyncMock(side_effect=[mock_deck_items, mock_lib])
+
+        doubling_id = str(uuid.uuid4())
+        torpor_id = str(uuid.uuid4())
+        call_count = 0
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return [
+                    self._make_vector_item(doubling_id, "Doubling Season", similarity=0.85),
+                    self._make_vector_item(torpor_id, "Torpor Orb", similarity=0.80),
+                ]
+            return [
+                self._make_vector_item(doubling_id, "Doubling Season", similarity=0.80),
+            ]
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        result = await suggester.suggest(uuid.uuid4())
+
+        assert result is not None
+        doubling = next((s for s in result.suggestions if "Doubling" in s.card_name), None)
+        torpor = next((s for s in result.suggestions if "Torpor" in s.card_name), None)
+
+        assert doubling is not None
+        assert torpor is not None
+        assert doubling.relevance_score > torpor.relevance_score
+
+    @pytest.mark.asyncio
+    async def test_already_in_deck_cards_filtered(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """Las cartas ya en el mazo no aparecen en sugerencias semánticas."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        sample_deck.format_id = None
+        sample_deck.commander_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        bolt = make_catalog_item(
+            "Lightning Bolt", type_line="Instant", cmc=1.0, colors=["R"],
+            oracle_text="Lightning Bolt deals 3 damage to any target.",
+        )
+        bolt_item = make_library_item(bolt, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(bolt_item, bolt)])
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        mock_session.execute = AsyncMock(side_effect=[mock_deck_items, mock_lib])
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            return [
+                self._make_vector_item(str(bolt.id), "Lightning Bolt", similarity=0.90),
+                self._make_vector_item(str(uuid.uuid4()), "Chain Lightning", similarity=0.82),
+            ]
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        result = await suggester.suggest(uuid.uuid4())
+
+        assert result is not None
+        assert not any(s.card_name == "Lightning Bolt" for s in result.suggestions)
+        assert any("Chain Lightning" in s.card_name for s in result.suggestions)
+
+    @pytest.mark.asyncio
+    async def test_fallback_to_heuristics_on_vector_error(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """VectorServiceError hace fallback a heurísticas locales."""
+        import library_service.deckbuilder.suggester as suggester_module
+        from library_service.services.vector_client import VectorServiceError
+
+        sample_deck.format_id = None
+        sample_deck.commander_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        bolt = make_catalog_item("Lightning Bolt", type_line="Instant", cmc=1.0, colors=["R"])
+        bolt_item = make_library_item(bolt, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(bolt_item, bolt)])
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        staple = make_catalog_item("Chain Lightning", type_line="Instant", cmc=1.0, colors=["R"])
+        mock_staples = MagicMock()
+        mock_staples.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[staple])))
+
+        mock_empty = MagicMock()
+        mock_empty.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+
+        mock_session.execute = AsyncMock(
+            side_effect=[mock_deck_items, mock_lib, mock_staples, mock_empty, mock_empty]
+        )
+
+        def _raise_error() -> None:
+            raise VectorServiceError("Sin conexión")
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", _raise_error)
+
+        suggester = DeckSuggester(mock_session)
+        result = await suggester.suggest(uuid.uuid4())
+
+        assert result is not None
+        assert isinstance(result, DeckSuggestions)
+        assert any(s.card_name == "Chain Lightning" for s in result.suggestions)
+
+    @pytest.mark.asyncio
+    async def test_gap_query_for_low_ramp_deck(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """Un mazo sin ramp genera una Query C con 'ramp'."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        sample_deck.format_id = None
+        sample_deck.commander_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        bolt = make_catalog_item(
+            "Lightning Bolt", type_line="Instant", cmc=1.0, colors=["R"],
+            oracle_text="Lightning Bolt deals 3 damage to any target.",
+        )
+        bolt_item = make_library_item(bolt, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(bolt_item, bolt)])
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        mock_session.execute = AsyncMock(side_effect=[mock_deck_items, mock_lib])
+
+        captured_queries: list[str] = []
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            captured_queries.append(query)
+            return []
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        await suggester.suggest(uuid.uuid4())
+
+        assert any("ramp" in q.lower() for q in captured_queries)
+
+    @pytest.mark.asyncio
+    async def test_no_gap_query_when_ramp_ok(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """Un mazo con suficiente ramp no genera una Query C de ramp."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        sample_deck.format_id = None
+        sample_deck.commander_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        cultivate = make_catalog_item(
+            "Cultivate", type_line="Sorcery", cmc=3.0, colors=["G"],
+            oracle_text="Search your library for up to two basic land cards.",
+        )
+        cultivate_item = make_library_item(cultivate, quantity=10)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(cultivate_item, cultivate)])
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        mock_session.execute = AsyncMock(side_effect=[mock_deck_items, mock_lib])
+
+        captured_queries: list[str] = []
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            captured_queries.append(query)
+            return []
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        await suggester.suggest(uuid.uuid4())
+
+        # No debe haber query con "mana ramp" (hay suficiente ramp)
+        assert not any("mana ramp" in q.lower() for q in captured_queries)
+
+    @pytest.mark.asyncio
+    async def test_color_filter_passed_to_vector(
+        self, mock_session: AsyncMock, sample_deck: MagicMock, monkeypatch: Any
+    ) -> None:
+        """Los colores del mazo se pasan al VectorServiceClient como filtro."""
+        import library_service.deckbuilder.suggester as suggester_module
+
+        sample_deck.format_id = None
+        sample_deck.commander_id = None
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
+        elf = make_catalog_item(
+            "Llanowar Elves", type_line="Creature — Elf", cmc=1.0,
+            colors=["G"], color_identity=["G"],
+            oracle_text="{T}: Add {G}.",
+        )
+        elf_item = make_library_item(elf, quantity=4)
+
+        mock_deck_items = MagicMock()
+        mock_deck_items.all = MagicMock(return_value=[(elf_item, elf)])
+
+        mock_lib = MagicMock()
+        mock_lib.scalar_one_or_none = MagicMock(return_value=None)
+
+        mock_session.execute = AsyncMock(side_effect=[mock_deck_items, mock_lib])
+
+        captured_kwargs: list[dict] = []
+
+        async def fake_search(query: str, **kwargs: Any) -> list:
+            captured_kwargs.append(kwargs)
+            return []
+
+        mock_client = AsyncMock()
+        mock_client.search = fake_search
+        mock_client.close = AsyncMock()
+
+        monkeypatch.setattr(suggester_module, "VectorServiceClient", lambda: mock_client)
+
+        suggester = DeckSuggester(mock_session)
+        await suggester.suggest(uuid.uuid4())
+
+        assert len(captured_kwargs) >= 1
+        for kw in captured_kwargs:
+            assert kw.get("colors") is not None
+            assert "G" in kw["colors"]
