@@ -82,7 +82,7 @@ class VectorServiceClient:
         if colors is not None:
             payload["colors"] = colors
         if legal_in is not None:
-            payload["legal_in"] = legal_in
+            payload["legal_in"] = [legal_in] if isinstance(legal_in, str) else legal_in
 
         try:
             response = await client.post("/vector/search", json=payload)
