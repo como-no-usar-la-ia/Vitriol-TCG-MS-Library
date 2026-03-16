@@ -135,6 +135,12 @@ class Settings(BaseServiceSettings):
         description="Rules service base URL for deck validation",
     )
 
+    # Vector Service URL - reads from LIBRARY_VECTOR_SERVICE_URL env var
+    vector_service_url: str = Field(
+        default_factory=lambda: os.environ.get("LIBRARY_VECTOR_SERVICE_URL", "http://localhost:8006"),
+        description="Vector service base URL for semantic search",
+    )
+
     # Service client settings
     service_timeout_seconds: float = Field(
         default_factory=lambda: float(os.environ.get("LIBRARY_SERVICE_TIMEOUT_SECONDS", "30.0")),
