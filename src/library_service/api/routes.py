@@ -43,8 +43,11 @@ class LibraryItemResponse(BaseModel):
     is_foil: bool
     tags: list[str]
     notes: str | None
-    location_id: uuid.UUID | None = None  # Location ID
-    location_name: str | None = None  # Location name from join
+    location_id: uuid.UUID | None = None
+    location_name: str | None = None
+    deck_id: uuid.UUID | None = None
+    deck_name: str | None = None
+    is_sideboard: bool = False
     created_at: str
     updated_at: str
 
@@ -84,6 +87,8 @@ class CreateItemRequest(BaseModel):
     language: str = Field(default="en", description="Card language")
     is_foil: bool = Field(default=False, description="Foil status")
     location_id: uuid.UUID | None = Field(None, description="Location UUID (optional)")
+    deck_id: uuid.UUID | None = Field(None, description="Deck UUID (optional, mutually exclusive with location_id)")
+    is_sideboard: bool = Field(False, description="Whether card is in sideboard")
 
 
 class UpdateItemRequest(BaseModel):
@@ -94,6 +99,8 @@ class UpdateItemRequest(BaseModel):
     language: str | None = Field(None, description="New language")
     is_foil: bool | None = Field(None, description="New foil status")
     location_id: uuid.UUID | None = Field(None, description="New location ID (null to unlocate)")
+    deck_id: uuid.UUID | None = Field(None, description="New deck ID (null to remove from deck)")
+    is_sideboard: bool | None = Field(None, description="New sideboard status")
     catalog_item_id: uuid.UUID | None = Field(None, description="Change the edition (catalog_item_id of same card)")
 
 
@@ -194,6 +201,15 @@ async def list_library(
         location_result = await session.execute(location_stmt)
         location_names = {row[0]: row[1] for row in location_result}
 
+    # Bulk fetch deck names
+    deck_ids = {item.deck_id for item in items if item.deck_id}
+    deck_names: dict[uuid.UUID, str] = {}
+    if deck_ids:
+        from library_service.db.models import Deck
+        deck_stmt = select(Deck.id, Deck.name).where(Deck.id.in_(deck_ids))
+        deck_result = await session.execute(deck_stmt)
+        deck_names = {row[0]: row[1] for row in deck_result}
+
     return LibraryListResponse(
         items=[
             LibraryItemResponse(
@@ -210,6 +226,9 @@ async def list_library(
                 notes=item.notes,
                 location_id=item.location_id,
                 location_name=location_names.get(item.location_id) if item.location_id else None,
+                deck_id=item.deck_id,
+                deck_name=deck_names.get(item.deck_id) if item.deck_id else None,
+                is_sideboard=item.is_sideboard,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
@@ -383,6 +402,8 @@ async def create_item(
         language=request.language,
         is_foil=request.is_foil,
         location_id=request.location_id,
+        deck_id=request.deck_id,
+        is_sideboard=request.is_sideboard,
     )
 
     # Create audit entry
@@ -421,6 +442,14 @@ async def create_item(
         location_result = await session.execute(location_stmt)
         location_name = location_result.scalar_one_or_none()
 
+    # Fetch deck name if deck_id is set
+    deck_name = None
+    if item.deck_id:
+        from library_service.db.models import Deck
+        deck_stmt = select(Deck.name).where(Deck.id == item.deck_id)
+        deck_result = await session.execute(deck_stmt)
+        deck_name = deck_result.scalar_one_or_none()
+
     return LibraryItemResponse(
         id=item.id,
         catalog_item_id=item.catalog_item_id,
@@ -435,6 +464,9 @@ async def create_item(
         notes=item.notes,
         location_id=item.location_id,
         location_name=location_name,
+        deck_id=item.deck_id,
+        deck_name=deck_name,
+        is_sideboard=item.is_sideboard,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -487,6 +519,14 @@ async def get_item(
         location_result = await session.execute(location_stmt)
         location_name = location_result.scalar_one_or_none()
 
+    # Fetch deck name if deck_id is set
+    deck_name = None
+    if item.deck_id:
+        from library_service.db.models import Deck
+        deck_stmt = select(Deck.name).where(Deck.id == item.deck_id)
+        deck_result = await session.execute(deck_stmt)
+        deck_name = deck_result.scalar_one_or_none()
+
     return LibraryItemResponse(
         id=item.id,
         catalog_item_id=item.catalog_item_id,
@@ -501,6 +541,9 @@ async def get_item(
         notes=item.notes,
         location_id=item.location_id,
         location_name=location_name,
+        deck_id=item.deck_id,
+        deck_name=deck_name,
+        is_sideboard=item.is_sideboard,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -554,16 +597,21 @@ async def update_item(
     if request.location_id != item.location_id:
         delta["location_id"] = {"old": str(item.location_id) if item.location_id else None, "new": str(request.location_id) if request.location_id else None}
 
+    if request.deck_id != item.deck_id:
+        delta["deck_id"] = {"old": str(item.deck_id) if item.deck_id else None, "new": str(request.deck_id) if request.deck_id else None}
+
+    if request.is_sideboard is not None and request.is_sideboard != item.is_sideboard:
+        delta["is_sideboard"] = {"old": item.is_sideboard, "new": request.is_sideboard}
+
     if request.catalog_item_id is not None and request.catalog_item_id != item.catalog_item_id:
         delta["catalog_item_id"] = {"old": str(item.catalog_item_id), "new": str(request.catalog_item_id)}
 
     if not delta:
         # No changes - return current item
-        # Fetch card name from catalog_item and location name
         from mtcg_common.db.catalog import CatalogItem
         from sqlalchemy import select
 
-        from library_service.db.models import LibraryLocation
+        from library_service.db.models import Deck, LibraryLocation
 
         card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
         card_result = await session.execute(card_stmt)
@@ -571,12 +619,17 @@ async def update_item(
         card_name = card_row[0] if card_row else "Unknown Card"
         image_uri = card_row[1] if card_row else None
 
-        # Fetch location name if location_id is set
         location_name = None
         if item.location_id:
             location_stmt = select(LibraryLocation.name).where(LibraryLocation.id == item.location_id)
             location_result = await session.execute(location_stmt)
             location_name = location_result.scalar_one_or_none()
+
+        deck_name = None
+        if item.deck_id:
+            deck_stmt = select(Deck.name).where(Deck.id == item.deck_id)
+            deck_result = await session.execute(deck_stmt)
+            deck_name = deck_result.scalar_one_or_none()
 
         return LibraryItemResponse(
             id=item.id,
@@ -592,6 +645,9 @@ async def update_item(
             notes=item.notes,
             location_id=item.location_id,
             location_name=location_name,
+            deck_id=item.deck_id,
+            deck_name=deck_name,
+            is_sideboard=item.is_sideboard,
             created_at=item.created_at.isoformat() if item.created_at else "",
             updated_at=item.updated_at.isoformat() if item.updated_at else "",
         )
@@ -604,6 +660,8 @@ async def update_item(
         language=request.language,
         is_foil=request.is_foil,
         location_id=request.location_id,
+        deck_id=request.deck_id,
+        is_sideboard=request.is_sideboard,
         catalog_item_id=request.catalog_item_id,
     )
 
@@ -645,6 +703,14 @@ async def update_item(
         location_result = await session.execute(location_stmt)
         location_name = location_result.scalar_one_or_none()
 
+    # Fetch deck name if deck_id is set
+    deck_name = None
+    if updated.deck_id:
+        from library_service.db.models import Deck
+        deck_stmt = select(Deck.name).where(Deck.id == updated.deck_id)
+        deck_result = await session.execute(deck_stmt)
+        deck_name = deck_result.scalar_one_or_none()
+
     return LibraryItemResponse(
         id=updated.id,
         catalog_item_id=updated.catalog_item_id,
@@ -659,6 +725,9 @@ async def update_item(
         notes=updated.notes,
         location_id=updated.location_id,
         location_name=location_name,
+        deck_id=updated.deck_id,
+        deck_name=deck_name,
+        is_sideboard=updated.is_sideboard,
         created_at=updated.created_at.isoformat() if updated.created_at else "",
         updated_at=updated.updated_at.isoformat() if updated.updated_at else "",
     )
@@ -1071,6 +1140,15 @@ async def get_location_items(
         loc_result = await session.execute(loc_stmt)
         loc_names = {row[0]: row[1] for row in loc_result}
 
+    # Bulk fetch deck names
+    deck_ids_loc = {item.deck_id for item in items if item.deck_id}
+    deck_names_loc: dict[uuid.UUID, str] = {}
+    if deck_ids_loc:
+        from library_service.db.models import Deck
+        dk_stmt = select(Deck.id, Deck.name).where(Deck.id.in_(deck_ids_loc))
+        dk_result = await session.execute(dk_stmt)
+        deck_names_loc = {row[0]: row[1] for row in dk_result}
+
     return LibraryListResponse(
         items=[
             LibraryItemResponse(
@@ -1087,6 +1165,9 @@ async def get_location_items(
                 notes=item.notes,
                 location_id=item.location_id,
                 location_name=loc_names.get(item.location_id) if item.location_id else None,
+                deck_id=item.deck_id,
+                deck_name=deck_names_loc.get(item.deck_id) if item.deck_id else None,
+                is_sideboard=item.is_sideboard,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )

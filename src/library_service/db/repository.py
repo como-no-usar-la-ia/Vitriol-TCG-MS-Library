@@ -293,10 +293,13 @@ class LibraryRepository:
         language: str,
         is_foil: bool,
         location_id: uuid.UUID | None = None,
+        deck_id: uuid.UUID | None = None,
+        is_sideboard: bool = False,
     ) -> LibraryItem | None:
         """Find existing item that matches the criteria.
 
-        This finds the "same pile" of cards.
+        This finds the "same pile" of cards. Una pila está definida por la
+        combinación única de todos sus atributos incluyendo ubicación y mazo.
 
         Args:
             library_id: Library UUID
@@ -305,24 +308,31 @@ class LibraryRepository:
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
+            deck_id: Deck UUID (optional)
+            is_sideboard: Whether card is in sideboard
 
         Returns:
             LibraryItem instance or None
         """
-        # Convert string condition to integer for comparison
         condition_int = card_condition_from_string(condition)
         conditions = [
             LibraryItem.library_id == library_id,
             LibraryItem.catalog_item_id == catalog_item_id,
-            cast(LibraryItem.condition, Integer) == condition_int,  # Cast to avoid SMALLINT type issues
+            cast(LibraryItem.condition, Integer) == condition_int,
             LibraryItem.language == language,
             LibraryItem.is_foil == is_foil,
+            LibraryItem.is_sideboard == is_sideboard,
         ]
 
         if location_id is not None:
             conditions.append(LibraryItem.location_id == location_id)
         else:
             conditions.append(LibraryItem.location_id.is_(None))
+
+        if deck_id is not None:
+            conditions.append(LibraryItem.deck_id == deck_id)
+        else:
+            conditions.append(LibraryItem.deck_id.is_(None))
 
         result = await self._session.execute(
             select(LibraryItem).where(and_(*conditions))
@@ -338,6 +348,8 @@ class LibraryRepository:
         language: str = "en",
         is_foil: bool = False,
         location_id: uuid.UUID | None = None,
+        deck_id: uuid.UUID | None = None,
+        is_sideboard: bool = False,
         tags: list[str] | None = None,
         notes: str | None = None,
         purchase_price: int | None = None,
@@ -345,17 +357,19 @@ class LibraryRepository:
     ) -> tuple[LibraryItem, bool]:
         """Insert or update a library item.
 
-        If an existing item matches the criteria, increment quantity.
-        Otherwise, create a new item.
+        Si ya existe un item con los mismos atributos (incluyendo ubicación y mazo),
+        incrementa la cantidad. Si no, crea uno nuevo.
 
         Args:
             library_id: Library UUID
-            catalog_item_id: Catalog item UUID (references catalog_item table)
+            catalog_item_id: Catalog item UUID
             quantity: Quantity to add
             condition: Card condition
             language: Card language
             is_foil: Foil status
             location_id: Location UUID (optional)
+            deck_id: Deck UUID (optional)
+            is_sideboard: Whether card is in sideboard
             tags: List of tags (optional)
             notes: User notes (optional)
             purchase_price: Purchase price in cents (optional)
@@ -371,10 +385,11 @@ class LibraryRepository:
             language=language,
             is_foil=is_foil,
             location_id=location_id,
+            deck_id=deck_id,
+            is_sideboard=is_sideboard,
         )
 
         if existing:
-            # Update existing item
             existing.quantity += quantity
             existing.updated_at = datetime.now(UTC)
             await self._session.flush()
@@ -384,11 +399,12 @@ class LibraryRepository:
             )
             return existing, False
         else:
-            # Create new item - convert string condition to integer
             condition_int = card_condition_from_string(condition)
             item = LibraryItem(
                 library_id=library_id,
                 location_id=location_id,
+                deck_id=deck_id,
+                is_sideboard=is_sideboard,
                 catalog_item_id=catalog_item_id,
                 quantity=quantity,
                 condition=condition_int,
@@ -427,8 +443,8 @@ class LibraryRepository:
 
         for key, value in updates.items():
             if hasattr(item, key):
-                # Skip None values for non-nullable fields (except location_id which can be None)
-                if value is None and key not in ("location_id",):
+                # Skip None values for non-nullable fields (location_id y deck_id pueden ser None para limpiar)
+                if value is None and key not in ("location_id", "deck_id"):
                     current_value = getattr(item, key)
                     # Don't set None for non-nullable fields
                     if current_value is not None:

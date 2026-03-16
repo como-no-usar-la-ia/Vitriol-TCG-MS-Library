@@ -249,21 +249,26 @@ class LibraryItem(Base):
     Un LibraryItem representa posesión física de una carta.
     Una carta puede estar:
     - En una ubicación (location_id set) - carta suelta en un contenedor
-    - Sin ubicación (location_id NULL) - carta sin asignar
+    - En un mazo (deck_id set) - carta asignada a un mazo específico
+    - Sin ubicación (ambos NULL) - carta sin asignar
 
-    La pertenencia a un mazo se gestiona vía DeckCard (tabla separada).
+    DeckCard gestiona la lista abstracta del mazo (cuántas copias se necesitan).
+    library_item.deck_id gestiona la ubicación física (dónde está guardada).
+    Ambos coexisten y son complementarios.
     """
 
     __tablename__ = "library_item"
     __table_args__ = (
         UniqueConstraint(
-            "library_id", "catalog_item_id", "condition", "language", "is_foil", "location_id",
+            "library_id", "catalog_item_id", "condition", "language", "is_foil",
+            "location_id", "deck_id", "is_sideboard",
             name="uq_library_item_pile",
         ),
         CheckConstraint("quantity >= 0", name="library_item_quantity_check"),
         Index("idx_library_item_library", "library_id"),
         Index("idx_library_item_catalog", "library_id", "catalog_item_id"),
         Index("idx_library_item_location", "location_id"),
+        Index("idx_library_item_deck", "deck_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
@@ -273,6 +278,10 @@ class LibraryItem(Base):
     location_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("library_location.id", ondelete="SET NULL"), nullable=True,
     )
+    deck_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("deck.id", ondelete="SET NULL"), nullable=True,
+    )
+    is_sideboard: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # Card identification - references catalog_item table (FK enforced at DB level,
     # not in SQLAlchemy model since catalog_item belongs to catalog service)
