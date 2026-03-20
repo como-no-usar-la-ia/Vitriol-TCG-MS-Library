@@ -213,12 +213,16 @@ class LibraryRepository:
         # Apply filters
         conditions: list[Any] = []
         if search:
-            # Busca en nombre canónico (inglés) y nombre traducido al español
+            # Busca en nombre canónico (inglés) y todos los nombres traducidos
             if CatalogItem is not None:
                 conditions.append(
                     or_(
                         CatalogItem.canonical_name.ilike(f"%{search}%"),
                         CatalogItem.printed_name_es.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_fr.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_it.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_pt.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_de.ilike(f"%{search}%"),
                     )
                 )
             else:
@@ -795,12 +799,16 @@ class LibraryRepository:
         # Apply filters
         conditions: list[Any] = []
         if search:
-            # Busca en nombre canónico (inglés) y nombre traducido al español
+            # Busca en nombre canónico (inglés) y todos los nombres traducidos
             if CatalogItem is not None:
                 conditions.append(
                     or_(
                         CatalogItem.canonical_name.ilike(f"%{search}%"),
                         CatalogItem.printed_name_es.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_fr.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_it.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_pt.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_de.ilike(f"%{search}%"),
                     )
                 )
             else:
