@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import Float, Integer, and_, cast, delete, desc, func, select, text
+from sqlalchemy import Float, Integer, and_, cast, delete, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library_service.db.models import (
@@ -213,9 +213,14 @@ class LibraryRepository:
         # Apply filters
         conditions: list[Any] = []
         if search:
-            # Search by canonical_name from catalog join (if available) or no filter
+            # Busca en nombre canónico (inglés) y nombre traducido al español
             if CatalogItem is not None:
-                conditions.append(CatalogItem.canonical_name.ilike(f"%{search}%"))
+                conditions.append(
+                    or_(
+                        CatalogItem.canonical_name.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_es.ilike(f"%{search}%"),
+                    )
+                )
             else:
                 # If no catalog available, skip search filter
                 pass
@@ -790,9 +795,14 @@ class LibraryRepository:
         # Apply filters
         conditions: list[Any] = []
         if search:
-            # Search by canonical_name from catalog join (if available) or no filter
+            # Busca en nombre canónico (inglés) y nombre traducido al español
             if CatalogItem is not None:
-                conditions.append(CatalogItem.canonical_name.ilike(f"%{search}%"))
+                conditions.append(
+                    or_(
+                        CatalogItem.canonical_name.ilike(f"%{search}%"),
+                        CatalogItem.printed_name_es.ilike(f"%{search}%"),
+                    )
+                )
             else:
                 # If no catalog available, skip search filter
                 pass

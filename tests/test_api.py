@@ -350,6 +350,70 @@ async def test_search_items(http_client: AsyncClient, db_session, ensure_test_te
 
 
 @pytest.mark.asyncio
+async def test_search_items_by_spanish_name(http_client: AsyncClient, db_session, ensure_test_tenant, test_game) -> None:
+    """Test searching items by printed_name_es (Spanish translated name)."""
+    from library_service.db.models import UserLibrary, LibraryItem
+    from mtcg_common.db.catalog import CatalogItem
+
+    library = UserLibrary(
+        tenant_id=ensure_test_tenant,
+        user_id="test-user-es",
+    )
+    db_session.add(library)
+    await db_session.flush()
+
+    catalog_es = CatalogItem(
+        game_id=test_game,
+        canonical_name="Tolsimir, Wolf's Honor",
+        set_code="WAR",
+        collector_number="199",
+        printed_name_es="Tolsimir, Honra del Lobo",
+    )
+    catalog_other = CatalogItem(
+        game_id=test_game,
+        canonical_name="Island",
+        set_code="WAR",
+        collector_number="255",
+    )
+    db_session.add_all([catalog_es, catalog_other])
+    await db_session.flush()
+
+    item_es = LibraryItem(
+        library_id=library.id,
+        catalog_item_id=catalog_es.id,
+        quantity=1,
+        condition=1,
+    )
+    item_other = LibraryItem(
+        library_id=library.id,
+        catalog_item_id=catalog_other.id,
+        quantity=4,
+        condition=1,
+    )
+    db_session.add_all([item_es, item_other])
+    await db_session.commit()
+
+    headers = {"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user-es"}
+
+    # Búsqueda por nombre en español (substring)
+    response = await http_client.get("/library?search=Honra+del+Lobo", headers=headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 1
+    assert data["items"][0]["quantity"] == 1
+
+    # Búsqueda parcial en español
+    response = await http_client.get("/library?search=Honra", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+
+    # Búsqueda por nombre en inglés sigue funcionando
+    response = await http_client.get("/library?search=Wolf", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+
+
+@pytest.mark.asyncio
 async def test_filter_by_foil(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering items by foil status."""
     from library_service.db.models import UserLibrary, LibraryItem
