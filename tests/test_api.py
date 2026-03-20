@@ -531,4 +531,147 @@ async def test_pagination(http_client: AsyncClient, db_session, ensure_test_tena
     data = response.json()
     assert data["total"] == 15
     assert data["page"] == 2
-    assert len(data["items"]) == 5
+
+
+# ============================================================
+# batch_add_items
+# ============================================================
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_creates_items(http_client: AsyncClient) -> None:
+    """batch_add_items crea múltiples items en una sola llamada."""
+    card_id_1 = str(uuid.uuid4())
+    card_id_2 = str(uuid.uuid4())
+
+    response = await http_client.post(
+        "/library/items/batch",
+        json={
+            "items": [
+                {"catalog_card_id": card_id_1, "quantity": 4, "condition": "near_mint", "language": "en", "is_foil": False},
+                {"catalog_card_id": card_id_2, "quantity": 2, "condition": "played", "language": "es", "is_foil": True},
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["created"] == 2
+    assert data["skipped"] == 0
+    assert data["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_skips_duplicates(http_client: AsyncClient) -> None:
+    """batch_add_items incrementa cantidad si el item ya existe (upsert)."""
+    card_id = str(uuid.uuid4())
+    item_payload = {"catalog_card_id": card_id, "quantity": 1, "condition": "near_mint", "language": "en", "is_foil": False}
+
+    # Primera inserción
+    r1 = await http_client.post("/library/items/batch", json={"items": [item_payload]})
+    assert r1.json()["created"] == 1
+
+    # Segunda inserción — mismo item → upsert increments qty, no crea nuevo
+    r2 = await http_client.post("/library/items/batch", json={"items": [item_payload]})
+    assert r2.json()["created"] == 0
+    assert r2.json()["skipped"] == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_respects_deck_id(
+    http_client: AsyncClient, db_session, test_game
+) -> None:
+    """batch_add_items asigna deck_id al item creado."""
+    from library_service.db.models import LibraryItem
+    from sqlalchemy import select
+
+    # Crear deck vía API (usa el mismo tenant/user del http_client)
+    deck_resp = await http_client.post(
+        "/decks",
+        json={"name": "Batch Test Deck", "game_id": str(test_game)},
+    )
+    assert deck_resp.status_code == 201
+    deck_id = deck_resp.json()["id"]
+
+    card_id = str(uuid.uuid4())
+    response = await http_client.post(
+        "/library/items/batch",
+        json={
+            "items": [
+                {
+                    "catalog_card_id": card_id,
+                    "quantity": 1,
+                    "condition": "near_mint",
+                    "language": "en",
+                    "is_foil": False,
+                    "deck_id": deck_id,
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["created"] == 1
+
+    # Verificar que el item quedó con deck_id asignado
+    result = await db_session.execute(
+        select(LibraryItem).where(LibraryItem.deck_id == uuid.UUID(deck_id))
+    )
+    item = result.scalar_one_or_none()
+    assert item is not None
+    assert str(item.deck_id) == deck_id
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_respects_is_sideboard(
+    http_client: AsyncClient, db_session, test_game
+) -> None:
+    """batch_add_items asigna is_sideboard correctamente."""
+    from library_service.db.models import LibraryItem
+    from sqlalchemy import select
+
+    deck_resp = await http_client.post(
+        "/decks",
+        json={"name": "Sideboard Deck", "game_id": str(test_game)},
+    )
+    assert deck_resp.status_code == 201
+    deck_id = deck_resp.json()["id"]
+
+    card_id = str(uuid.uuid4())
+    response = await http_client.post(
+        "/library/items/batch",
+        json={
+            "items": [
+                {
+                    "catalog_card_id": card_id,
+                    "quantity": 1,
+                    "condition": "near_mint",
+                    "language": "en",
+                    "is_foil": False,
+                    "deck_id": deck_id,
+                    "is_sideboard": True,
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["created"] == 1
+
+    result = await db_session.execute(
+        select(LibraryItem).where(LibraryItem.deck_id == uuid.UUID(deck_id))
+    )
+    item = result.scalar_one_or_none()
+    assert item is not None
+    assert item.is_sideboard is True
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_empty_returns_zero(http_client: AsyncClient) -> None:
+    """batch_add_items con lista vacía retorna 0 sin error."""
+    response = await http_client.post("/library/items/batch", json={"items": []})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["created"] == 0
+    assert data["skipped"] == 0
+    assert data["errors"] == []

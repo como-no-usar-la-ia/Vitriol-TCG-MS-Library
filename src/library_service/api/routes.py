@@ -848,6 +848,8 @@ async def batch_add_items(
                 language=item_req.language,
                 is_foil=item_req.is_foil,
                 location_id=item_req.location_id,
+                deck_id=item_req.deck_id,
+                is_sideboard=item_req.is_sideboard,
             )
 
             if was_created:
