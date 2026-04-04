@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 
 from library_service.db.repository import LibraryRepository
@@ -394,3 +395,180 @@ class TestDeckAPI:
 
             # Should fail due to missing auth headers (422 for missing required headers)
             assert response.status_code == 422
+
+
+class TestDeckCardAPI:
+    """Tests for DeckCard endpoints (POST/GET/PATCH/DELETE /decks/{id}/cards)."""
+
+    @pytest_asyncio.fixture
+    async def deck_id(self, http_client: AsyncClient, test_game: uuid.UUID) -> str:
+        """Create a deck and return its ID."""
+        resp = await http_client.post(
+            "/decks",
+            json={"name": "DeckCard Test Deck", "game_id": str(test_game)},
+        )
+        assert resp.status_code == 201
+        return resp.json()["id"]
+
+    @pytest_asyncio.fixture
+    async def catalog_item_id(
+        self, db_session, test_game: uuid.UUID
+    ) -> uuid.UUID:
+        """Inserta un CatalogItem mínimo en la DB para que el JOIN de get_deck_cards funcione."""
+        from sqlalchemy import text
+
+        item_id = uuid.uuid4()
+        await db_session.execute(
+            text("""
+                INSERT INTO catalog_item
+                    (id, game_id, canonical_name, set_code, collector_number,
+                     attributes, is_reprint, is_digital, created_at, updated_at)
+                VALUES
+                    (:id, :game_id, :name, :set_code, :num,
+                     '{}', false, false, NOW(), NOW())
+                ON CONFLICT DO NOTHING
+            """),
+            {
+                "id": str(item_id),
+                "game_id": str(test_game),
+                "name": "Lightning Bolt",
+                "set_code": "A25",
+                "num": "141",
+            },
+        )
+        await db_session.commit()
+        return item_id
+
+    async def test_add_deck_card(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """POST /decks/{id}/cards → 201 con campos correctos."""
+        resp = await http_client.post(
+            f"/decks/{deck_id}/cards",
+            json={"catalog_item_id": str(catalog_item_id), "quantity": 2},
+        )
+
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["deck_id"] == deck_id
+        assert data["catalog_item_id"] == str(catalog_item_id)
+        assert data["quantity"] == 2
+        assert data["is_sideboard"] is False
+
+    async def test_add_deck_card_upsert_increments_quantity(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """Agregar la misma carta dos veces incrementa quantity (upsert)."""
+        payload = {"catalog_item_id": str(catalog_item_id), "quantity": 1}
+        await http_client.post(f"/decks/{deck_id}/cards", json=payload)
+        resp = await http_client.post(f"/decks/{deck_id}/cards", json=payload)
+
+        assert resp.status_code == 201
+        assert resp.json()["quantity"] == 2
+
+    async def test_list_deck_cards(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """GET /decks/{id}/cards retorna las cartas del mazo."""
+        await http_client.post(
+            f"/decks/{deck_id}/cards",
+            json={"catalog_item_id": str(catalog_item_id), "quantity": 3},
+        )
+
+        resp = await http_client.get(f"/decks/{deck_id}/cards")
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["total"] == 1
+        assert data["total_quantity"] == 3
+        assert data["items"][0]["catalog_item_id"] == str(catalog_item_id)
+
+    async def test_list_deck_cards_sideboard_filter(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """GET /decks/{id}/cards?is_sideboard filtra correctamente."""
+        await http_client.post(
+            f"/decks/{deck_id}/cards",
+            json={"catalog_item_id": str(catalog_item_id), "quantity": 1, "is_sideboard": True},
+        )
+
+        resp_main = await http_client.get(f"/decks/{deck_id}/cards", params={"is_sideboard": False})
+        resp_side = await http_client.get(f"/decks/{deck_id}/cards", params={"is_sideboard": True})
+
+        assert resp_main.status_code == 200
+        assert resp_side.status_code == 200
+        assert resp_main.json()["total"] == 0
+        assert resp_side.json()["total"] == 1
+
+    async def test_update_deck_card(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """PATCH /decks/{id}/cards/{card_id} actualiza quantity."""
+        add_resp = await http_client.post(
+            f"/decks/{deck_id}/cards",
+            json={"catalog_item_id": str(catalog_item_id), "quantity": 1},
+        )
+        card_id = add_resp.json()["id"]
+
+        resp = await http_client.patch(
+            f"/decks/{deck_id}/cards/{card_id}",
+            json={"quantity": 4},
+        )
+
+        assert resp.status_code == 200
+        assert resp.json()["quantity"] == 4
+
+    async def test_delete_deck_card(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """DELETE /decks/{id}/cards/{card_id} → 204; carta desaparece del listado."""
+        add_resp = await http_client.post(
+            f"/decks/{deck_id}/cards",
+            json={"catalog_item_id": str(catalog_item_id), "quantity": 1},
+        )
+        card_id = add_resp.json()["id"]
+
+        del_resp = await http_client.delete(f"/decks/{deck_id}/cards/{card_id}")
+        assert del_resp.status_code == 204
+
+        list_resp = await http_client.get(f"/decks/{deck_id}/cards")
+        assert list_resp.json()["total"] == 0
+
+    async def test_add_deck_card_deck_not_found(
+        self,
+        http_client: AsyncClient,
+        catalog_item_id: uuid.UUID,
+    ) -> None:
+        """POST a un deck inexistente → 404."""
+        resp = await http_client.post(
+            f"/decks/{uuid.uuid4()}/cards",
+            json={"catalog_item_id": str(catalog_item_id), "quantity": 1},
+        )
+        assert resp.status_code == 404
+
+    async def test_delete_deck_card_not_found(
+        self,
+        http_client: AsyncClient,
+        deck_id: str,
+    ) -> None:
+        """DELETE de una carta inexistente → 404."""
+        resp = await http_client.delete(f"/decks/{deck_id}/cards/{uuid.uuid4()}")
+        assert resp.status_code == 404

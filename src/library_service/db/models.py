@@ -6,7 +6,7 @@ from enum import IntEnum
 
 # Import shared models from mtcg_common
 # OutboxEvent y ProcessedEvent se re-exportan desde este módulo via __init__.py
-from mtcg_common.db.models import Base, OutboxEvent, ProcessedEvent  # noqa: F401
+from mtcg_common.db.models import Base, OutboxEvent, ProcessedEvent, Tenant  # noqa: F401
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -100,29 +100,6 @@ def audit_action_from_string(value: str | int) -> int:
 def audit_action_to_string(value: int) -> str:
     """Convert integer enum value to string."""
     return _AUDIT_ACTION_INT_TO_STR.get(value, "added")  # Default to added
-
-
-class Tenant(Base):
-    """Tenant for multi-tenancy support."""
-
-    __tablename__ = "tenant"
-
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuid_generate_v4()"))
-    code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    settings: Mapped[dict] = mapped_column(JSONB, default={}, server_default=text("'{}'::jsonb"))
-    created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-    )
-    updated_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-    )
-
-    def __repr__(self) -> str:
-        return f"<Tenant(id={self.id}, code={self.code}, name={self.name})>"
 
 
 class UserLibrary(Base):

@@ -10,7 +10,10 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from mtcg_common.db.catalog import CatalogItem
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from library_service.db.models import Deck
 from library_service.deckbuilder import (
     DeckAnalyzer,
     DeckSuggester,
@@ -38,13 +41,13 @@ from library_service.deckbuilder import (
 @pytest.fixture
 def mock_session() -> AsyncMock:
     """Create a mock async session."""
-    return AsyncMock()
+    return AsyncMock(spec=AsyncSession)
 
 
 @pytest.fixture
 def sample_deck() -> MagicMock:
     """Create a sample deck mock."""
-    deck = MagicMock()
+    deck = MagicMock(spec=Deck)
     deck.id = uuid.uuid4()
     deck.name = "Test Deck"
     deck.format_id = None
@@ -56,14 +59,13 @@ def sample_deck() -> MagicMock:
 @pytest.fixture
 def sample_catalog_item() -> MagicMock:
     """Create a sample catalog item mock."""
-    item = MagicMock()
+    item = MagicMock(spec=CatalogItem)
     item.id = uuid.uuid4()
     item.canonical_name = "Lightning Bolt"
     item.type_line = "Instant"
     item.mana_cost = "{R}"
     item.cmc = 1.0
     item.image_uri = "https://example.com/bolt.jpg"
-    item.game = "mtg"
     item.get_colors = MagicMock(return_value=["R"])
     return item
 

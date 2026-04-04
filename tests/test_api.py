@@ -105,6 +105,8 @@ async def test_create_item_invalid_quantity(http_client: AsyncClient, ensure_tes
     )
 
     assert response.status_code == 422  # Validation error
+    data = response.json()
+    assert "detail" in data
 
 
 @pytest.mark.asyncio
@@ -675,3 +677,48 @@ async def test_batch_add_items_empty_returns_zero(http_client: AsyncClient) -> N
     assert data["created"] == 0
     assert data["skipped"] == 0
     assert data["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_library_items_tenant_isolation(
+    db_session,
+    ensure_test_tenant,
+) -> None:
+    """Items de un tenant no son visibles desde otro tenant."""
+    from httpx import ASGITransport
+    from library_service.main import app
+    from library_service.api.dependencies import get_db_session
+
+    async def override_get_db_session():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    try:
+        transport = ASGITransport(app=app)
+
+        # Tenant 1 agrega un ítem
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"},
+        ) as client1:
+            add_resp = await client1.post(
+                "/library/items",
+                json={"catalog_card_id": str(uuid.uuid4()), "quantity": 1},
+            )
+            assert add_resp.status_code == 201
+
+        # Tenant 2 (diferente UUID) no debe ver esos ítems
+        other_tenant = uuid.uuid4()
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"X-Tenant-ID": str(other_tenant), "X-User-ID": "test-user"},
+        ) as client2:
+            list_resp = await client2.get("/library")
+
+        assert list_resp.status_code == 200
+        assert list_resp.json()["total"] == 0
+    finally:
+        app.dependency_overrides.clear()

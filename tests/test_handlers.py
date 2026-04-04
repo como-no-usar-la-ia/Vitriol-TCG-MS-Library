@@ -156,12 +156,13 @@ async def test_handle_creates_outbox_events(
     await handler.handle(json.dumps(sample_catalog_resolved_event).encode())
     await db_session.commit()
 
-    # Verify outbox event
     outbox_repo = OutboxRepository(db_session)
+    events = await outbox_repo.get_unpublished(limit=10)
 
-    # We can't easily query unpublished events without complex SQL
-    # So just verify no exceptions were raised
-    assert True  # If we got here, outbox insert worked
+    assert len(events) >= 1
+    item_added = next((e for e in events if e.event_type == "evt.library.item_added.v1"), None)
+    assert item_added is not None, "No se encontró evento 'evt.library.item_added.v1' en outbox"
+    assert item_added.service_name == "library"
 
 
 @pytest.mark.asyncio

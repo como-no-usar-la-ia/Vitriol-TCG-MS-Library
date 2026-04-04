@@ -67,6 +67,7 @@ async def test_create_location_invalid_type(http_client: AsyncClient) -> None:
         headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
     )
     assert response.status_code == 422
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
@@ -78,6 +79,7 @@ async def test_create_location_empty_name(http_client: AsyncClient) -> None:
         headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
     )
     assert response.status_code == 422
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
@@ -429,6 +431,8 @@ async def test_update_item_location_invalid_location(http_client: AsyncClient) -
         headers={"X-Tenant-ID": "test-tenant", "X-User-ID": "test-user"},
     )
     assert response.status_code == 400
+    data = response.json()
+    assert "detail" in data
 
 
 @pytest.mark.asyncio
@@ -515,3 +519,45 @@ async def test_get_location_items_pagination(http_client: AsyncClient) -> None:
     assert "limit" in data
     assert data["page"] == 1
     assert data["limit"] == 10
+
+
+@pytest.mark.asyncio
+async def test_location_tenant_isolation(db_session, ensure_test_tenant) -> None:
+    """Una ubicación creada por un tenant no es visible desde otro tenant."""
+    from httpx import ASGITransport, AsyncClient
+    from library_service.main import app
+    from library_service.api.dependencies import get_db_session
+
+    async def override_get_db_session():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    try:
+        transport = ASGITransport(app=app)
+
+        # Tenant 1 crea una ubicación
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"},
+        ) as client1:
+            create_resp = await client1.post(
+                "/library/locations",
+                json={"name": "Tenant 1 Binder"},
+            )
+            assert create_resp.status_code == 201
+            location_id = create_resp.json()["id"]
+
+        # Tenant 2 intenta acceder a esa ubicación → 404
+        other_tenant = uuid.uuid4()
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"X-Tenant-ID": str(other_tenant), "X-User-ID": "test-user"},
+        ) as client2:
+            get_resp = await client2.get(f"/library/locations/{location_id}")
+
+        assert get_resp.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
