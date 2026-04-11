@@ -59,7 +59,7 @@ class LibraryRepository:
             )
             self._session.add(tenant)
             await self._session.flush()
-            logger.info(f"Auto-provisioned tenant {tenant_id}")
+            logger.warning(f"Auto-provisioned tenant {tenant_id} — expected only during first library creation")
 
     async def get_or_create_library(
         self,

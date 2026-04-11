@@ -15,8 +15,22 @@ settings = get_settings()
 TEST_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
+async def validate_internal_token(
+    x_internal_token: Annotated[str | None, Header(alias="X-Internal-Token")] = None,
+) -> None:
+    """Validar que el request provenga del BFF (internal token)."""
+    if not settings.internal_api_secret:
+        return  # Dev mode: sin validación
+    if x_internal_token != settings.internal_api_secret:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid internal token",
+        )
+
+
 async def get_tenant_id(
     x_tenant_id: Annotated[str | None, Header(alias="X-Tenant-ID")] = None,
+    _internal: None = Depends(validate_internal_token),
 ) -> uuid.UUID:
     """Get tenant ID from header.
 
@@ -68,8 +82,10 @@ async def get_user_id(
         HTTPException: If user ID is missing
     """
     if not x_user_id:
-        # Use default user for development
-        return "default-user"
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing X-User-ID header",
+        )
     return x_user_id
 
 

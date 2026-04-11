@@ -5,7 +5,6 @@ Uses mocks to avoid database dependencies.
 """
 
 import uuid
-from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,21 +16,11 @@ from library_service.db.models import Deck
 from library_service.deckbuilder import (
     DeckAnalyzer,
     DeckSuggester,
-    DeckValidator,
-    DeckAnalysis,
     DeckSuggestions,
+    DeckValidator,
     SuggestedCard,
     SuggestionCategory,
-    ValidationResult,
-    ValidationIssue,
-    FormatRules,
-    DeckFormat,
-    FORMAT_RULES,
-    get_format_rules,
-    is_basic_land,
-    BASIC_LANDS,
 )
-
 
 # ================================================================================
 # Fixtures
@@ -120,103 +109,10 @@ def make_library_item(
 
 
 # ================================================================================
-# Tests for format_rules.py
+# Tests for format_rules.py — ELIMINADO
+# format_rules.py fue eliminado en el refactor del validador (Gap 2).
+# Toda la lógica de reglas ahora vive en el Rules Service (data-driven).
 # ================================================================================
-
-
-class TestFormatRules:
-    """Tests for format rules constants and functions."""
-
-    def test_get_format_rules_standard(self) -> None:
-        """Test getting Standard format rules."""
-        rules = get_format_rules("standard")
-        assert rules is not None
-        assert rules.format_name == "Standard"
-        assert rules.min_main_deck == 60
-        assert rules.max_copies == 4
-        assert rules.requires_commander is False
-
-    def test_get_format_rules_commander(self) -> None:
-        """Test getting Commander format rules."""
-        rules = get_format_rules("commander")
-        assert rules is not None
-        assert rules.format_name == "Commander"
-        assert rules.min_main_deck == 99
-        assert rules.max_main_deck == 99
-        assert rules.max_copies == 1  # Singleton
-        assert rules.requires_commander is True
-
-    def test_get_format_rules_case_insensitive(self) -> None:
-        """Test that format name lookup is case insensitive."""
-        assert get_format_rules("MODERN") is not None
-        assert get_format_rules("Modern") is not None
-        assert get_format_rules("modern") is not None
-
-    def test_get_format_rules_unknown_returns_none(self) -> None:
-        """Test that unknown format returns None."""
-        assert get_format_rules("unknown_format") is None
-        assert get_format_rules("notarealformat") is None
-
-    def test_all_formats_defined(self) -> None:
-        """Test that all DeckFormat enum values have rules."""
-        for fmt in DeckFormat:
-            rules = get_format_rules(fmt.value)
-            assert rules is not None, f"Missing rules for {fmt.value}"
-
-    def test_is_basic_land_standard_lands(self) -> None:
-        """Test basic land detection."""
-        assert is_basic_land("Plains") is True
-        assert is_basic_land("Island") is True
-        assert is_basic_land("Swamp") is True
-        assert is_basic_land("Mountain") is True
-        assert is_basic_land("Forest") is True
-
-    def test_is_basic_land_snow_lands(self) -> None:
-        """Test snow-covered basic land detection."""
-        assert is_basic_land("Snow-Covered Plains") is True
-        assert is_basic_land("Snow-Covered Island") is True
-        assert is_basic_land("Snow-Covered Wastes") is False  # Not in list
-
-    def test_is_basic_land_non_basic(self) -> None:
-        """Test non-basic lands return False."""
-        assert is_basic_land("Dual Land") is False
-        assert is_basic_land("Shock Land") is False
-        assert is_basic_land("Lightning Bolt") is False
-
-    def test_basic_lands_frozenset_complete(self) -> None:
-        """Test that BASIC_LANDS contains expected lands."""
-        assert "Plains" in BASIC_LANDS
-        assert "Island" in BASIC_LANDS
-        assert "Wastes" in BASIC_LANDS
-        assert len(BASIC_LANDS) >= 11  # 5 basics + 5 snow + wastes
-
-    def test_modern_banned_contains_known_cards(self) -> None:
-        """Test that Modern ban list contains known banned cards."""
-        rules = get_format_rules("modern")
-        assert rules is not None
-        assert "Splinter Twin" in rules.banned_cards
-        assert "Oko, Thief of Crowns" in rules.banned_cards
-
-    def test_commander_banned_no_sol_ring(self) -> None:
-        """Test that Sol Ring is NOT banned in Commander (fixed in Fase 1)."""
-        rules = get_format_rules("commander")
-        assert rules is not None
-        assert "Sol Ring" not in rules.banned_cards
-
-    def test_commander_banned_contains_known_cards(self) -> None:
-        """Test that Commander ban list contains known banned cards."""
-        rules = get_format_rules("commander")
-        assert rules is not None
-        assert "Black Lotus" in rules.banned_cards
-        assert "Ancestral Recall" in rules.banned_cards
-
-    def test_vintage_has_restricted_cards(self) -> None:
-        """Test that Vintage has restricted cards."""
-        rules = get_format_rules("vintage")
-        assert rules is not None
-        assert len(rules.restricted_cards) > 0
-        assert "Black Lotus" in rules.restricted_cards
-        assert "Sol Ring" in rules.restricted_cards
 
 
 # ================================================================================
@@ -225,18 +121,23 @@ class TestFormatRules:
 
 
 class TestDeckValidator:
-    """Tests for DeckValidator class."""
+    """Tests for DeckValidator — delegación al Rules Service."""
 
     @pytest.fixture(autouse=True)
     def mock_rules_client(self):
-        """Simula Rules Service no disponible para que todos los tests usen validación local."""
-        from library_service.services.rules_client import RulesServiceError
-
+        """Mock RulesServiceClient con respuesta exitosa por defecto."""
         with patch(
             "library_service.deckbuilder.validator.RulesServiceClient"
         ) as mock_cls:
             mock_client = AsyncMock()
-            mock_client.validate_deck.side_effect = RulesServiceError("unavailable")
+            mock_client.validate_deck = AsyncMock(return_value={
+                "valid": True,
+                "format": "standard",
+                "game": "mtg",
+                "errors": [],
+                "warnings": [],
+                "stats": {},
+            })
             mock_client.close = AsyncMock()
             mock_cls.return_value = mock_client
             yield mock_cls
@@ -255,536 +156,242 @@ class TestDeckValidator:
         assert any(i.code == "DECK_NOT_FOUND" for i in result.issues)
 
     @pytest.mark.asyncio
-    async def test_validate_unknown_format(
+    async def test_validate_no_format_assigned(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test validation returns error for unknown format."""
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Mock execute to return empty deck items (format check happens first)
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "nonexistent_format")
-
-        assert result.is_valid is False
-        # Either UNKNOWN_FORMAT from Rules Service or fallback local validation
-        assert any(i.code in ("UNKNOWN_FORMAT", "FORMAT_NOT_FOUND") for i in result.issues)
-
-    @pytest.mark.asyncio
-    async def test_validate_deck_too_small(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation catches deck that's too small."""
+        """Test validation returns error when deck has no format."""
         sample_deck.format_id = None
         mock_session.get = AsyncMock(return_value=sample_deck)
 
-        # Create a deck with only 50 cards (Standard needs 60)
-        bolt = make_catalog_item("Lightning Bolt")
-        bolt_item = make_library_item(bolt, quantity=50)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[(bolt_item, bolt)])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
         validator = DeckValidator(mock_session)
         result = await validator.validate(uuid.uuid4(), "standard")
 
         assert result.is_valid is False
-        assert any(i.code == "DECK_TOO_SMALL" for i in result.issues)
+        assert any(i.code == "UNKNOWN_FORMAT" for i in result.issues)
 
     @pytest.mark.asyncio
-    async def test_validate_deck_too_large_commander(
+    async def test_validate_rules_service_unavailable(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test validation catches Commander deck that's too large."""
+        """Test RULES_SERVICE_UNAVAILABLE cuando el servicio no responde."""
+        from library_service.services.rules_client import RulesServiceError
+
+        sample_deck.format_id = None
         mock_session.get = AsyncMock(return_value=sample_deck)
 
-        # Commander max is 99 cards
-        bolt = make_catalog_item("Lightning Bolt")
-        bolt_item = make_library_item(bolt, quantity=105)
+        with patch(
+            "library_service.deckbuilder.validator.RulesServiceClient"
+        ) as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.validate_deck.side_effect = RulesServiceError("timeout")
+            mock_client.close = AsyncMock()
+            mock_cls.return_value = mock_client
 
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[(bolt_item, bolt)])
-        mock_session.execute = AsyncMock(return_value=mock_result)
+            # Necesitamos que _get_format_info_from_id devuelva algo
+            format_uuid = uuid.uuid4()
+            sample_deck.format_id = format_uuid
+            mock_format_row = MagicMock()
+            mock_format_row.__getitem__ = lambda s, k: ("standard", "mtg")[k]
+            mock_result = MagicMock()
+            mock_result.all = MagicMock(return_value=[])
+            mock_result.one_or_none = MagicMock(return_value=("standard", "mtg"))
+            mock_session.execute = AsyncMock(return_value=mock_result)
 
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
+            validator = DeckValidator(mock_session)
+            result = await validator.validate(uuid.uuid4())
 
         assert result.is_valid is False
-        assert any(i.code == "DECK_TOO_LARGE" for i in result.issues)
+        assert any(i.code == "RULES_SERVICE_UNAVAILABLE" for i in result.issues)
 
     @pytest.mark.asyncio
-    async def test_validate_too_many_copies(
+    async def test_validate_delegates_to_rules_service(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test validation catches too many copies of a card."""
+        """Test que el validador delega correctamente al Rules Service."""
+        format_uuid = uuid.uuid4()
+        sample_deck.format_id = format_uuid
         mock_session.get = AsyncMock(return_value=sample_deck)
 
-        # Standard allows max 4 copies
+        mock_result = MagicMock()
+        mock_result.all = MagicMock(return_value=[])
+        mock_result.one_or_none = MagicMock(return_value=("standard", "mtg"))
+        mock_session.execute = AsyncMock(return_value=mock_result)
+
+        with patch(
+            "library_service.deckbuilder.validator.RulesServiceClient"
+        ) as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.validate_deck = AsyncMock(return_value={
+                "valid": True,
+                "format": "Standard",
+                "game": "mtg",
+                "errors": [],
+                "warnings": [],
+                "stats": {"total_cards": 0, "unique_cards": 0},
+            })
+            mock_client.close = AsyncMock()
+            mock_cls.return_value = mock_client
+
+            validator = DeckValidator(mock_session)
+            result = await validator.validate(uuid.uuid4())
+
+        mock_client.validate_deck.assert_called_once()
+        call_kwargs = mock_client.validate_deck.call_args
+        assert call_kwargs.kwargs["game_code"] == "mtg"
+        assert call_kwargs.kwargs["format_code"] == "standard"
+        assert result.is_valid is True
+
+    @pytest.mark.asyncio
+    async def test_validate_maps_service_errors(
+        self, mock_session: AsyncMock, sample_deck: MagicMock
+    ) -> None:
+        """Test que los errores del Rules Service se mapean correctamente."""
+        format_uuid = uuid.uuid4()
+        sample_deck.format_id = format_uuid
+        mock_session.get = AsyncMock(return_value=sample_deck)
+
         bolt = make_catalog_item("Lightning Bolt")
         bolt_item = make_library_item(bolt, quantity=8)
+        mock_items = MagicMock()
+        mock_items.all = MagicMock(return_value=[(bolt_item, bolt)])
+        mock_items.one_or_none = MagicMock(return_value=("standard", "mtg"))
 
-        # Add 52 basic lands to reach 60 cards
-        mountain = make_catalog_item("Mountain", type_line="Basic Land — Mountain")
-        mountain_item = make_library_item(mountain, quantity=52)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (bolt_item, bolt),
-            (mountain_item, mountain),
+        # Primera call: format info. Segunda call: deck items
+        mock_session.execute = AsyncMock(side_effect=[
+            MagicMock(one_or_none=MagicMock(return_value=("standard", "mtg"))),
+            mock_items,
         ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
 
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "standard")
+        with patch(
+            "library_service.deckbuilder.validator.RulesServiceClient"
+        ) as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.validate_deck = AsyncMock(return_value={
+                "valid": False,
+                "format": "Standard",
+                "game": "mtg",
+                "errors": [
+                    {
+                        "severity": "error",
+                        "code": "TOO_MANY_COPIES",
+                        "message": "Lightning Bolt has 8 copies",
+                        "details": {"card_name": "Lightning Bolt", "actual": 8, "maximum": 4},
+                    },
+                ],
+                "warnings": [],
+                "stats": {},
+            })
+            mock_client.close = AsyncMock()
+            mock_cls.return_value = mock_client
+
+            validator = DeckValidator(mock_session)
+            result = await validator.validate(uuid.uuid4())
 
         assert result.is_valid is False
-        assert any(i.code == "TOO_MANY_COPIES" for i in result.issues)
+        assert len(result.issues) == 1
+        assert result.issues[0].code == "TOO_MANY_COPIES"
+        assert result.issues[0].severity == "error"
 
     @pytest.mark.asyncio
-    async def test_validate_basic_lands_exempt_from_copy_limit(
+    async def test_validate_maps_service_warnings(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test that basic lands are exempt from copy limits."""
+        """Test que los warnings del Rules Service se mapean correctamente."""
+        format_uuid = uuid.uuid4()
+        sample_deck.format_id = format_uuid
         mock_session.get = AsyncMock(return_value=sample_deck)
 
-        # 20 Mountains is fine (basic land)
-        mountain = make_catalog_item("Mountain", type_line="Basic Land — Mountain")
-        mountain_item = make_library_item(mountain, quantity=20)
+        mock_items = MagicMock()
+        mock_items.all = MagicMock(return_value=[])
+        mock_items.one_or_none = MagicMock(return_value=("standard", "mtg"))
 
-        # 4 Lightning Bolts (legal)
-        bolt = make_catalog_item("Lightning Bolt")
-        bolt_item = make_library_item(bolt, quantity=4)
-
-        # 9 different cards with 4 copies each = 36 (legal)
-        deck_items = [(mountain_item, mountain), (bolt_item, bolt)]
-        for i in range(9):
-            card = make_catalog_item(f"Card {i}")
-            item = make_library_item(card, quantity=4)
-            deck_items.append((item, card))
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=deck_items)
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "standard")
-
-        # No copy limit issues (20 mountains is fine for basic lands)
-        assert not any(i.code == "TOO_MANY_COPIES" for i in result.issues)
-
-    @pytest.mark.asyncio
-    async def test_validate_banned_card(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation catches banned cards via local fallback."""
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Splinter Twin is banned in Modern
-        twin = make_catalog_item("Splinter Twin", type_line="Enchantment — Aura")
-        twin_item = make_library_item(twin, quantity=4)
-
-        # Add 56 more cards
-        other = make_catalog_item("Other Card")
-        other_item = make_library_item(other, quantity=56)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (twin_item, twin),
-            (other_item, other),
+        mock_session.execute = AsyncMock(side_effect=[
+            MagicMock(one_or_none=MagicMock(return_value=("standard", "mtg"))),
+            mock_items,
         ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
 
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "modern")
+        with patch(
+            "library_service.deckbuilder.validator.RulesServiceClient"
+        ) as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.validate_deck = AsyncMock(return_value={
+                "valid": True,
+                "format": "Standard",
+                "game": "mtg",
+                "errors": [],
+                "warnings": [
+                    {
+                        "severity": "warning",
+                        "code": "DECK_SIZE_BELOW_RECOMMENDED",
+                        "message": "Deck has 60 cards, consider adding more",
+                        "details": {},
+                    },
+                ],
+                "stats": {},
+            })
+            mock_client.close = AsyncMock()
+            mock_cls.return_value = mock_client
 
-        assert result.is_valid is False
-        assert any(i.code == "BANNED_CARD" for i in result.issues)
+            validator = DeckValidator(mock_session)
+            result = await validator.validate(uuid.uuid4())
 
-    @pytest.mark.asyncio
-    async def test_validate_commander_missing(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation catches missing commander in Commander format."""
-        sample_deck.commander_id = None
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Valid 99 card deck but no commander
-        bolt = make_catalog_item("Lightning Bolt")
-        bolt_item = make_library_item(bolt, quantity=99)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[(bolt_item, bolt)])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
-
-        assert result.is_valid is False
-        assert any(i.code == "MISSING_COMMANDER" for i in result.issues)
-
-    @pytest.mark.asyncio
-    async def test_validate_commander_not_legendary(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation catches commander that's not a Legendary Creature."""
-        # Create a non-legendary creature as "commander"
-        non_legend = make_catalog_item(
-            "Lightning Bolt",  # Not a creature at all
-            type_line="Instant",
-        )
-        sample_deck.commander_id = non_legend.id
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        bolt_item = make_library_item(non_legend, quantity=99)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[(bolt_item, non_legend)])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
-
-        assert result.is_valid is False
-        assert any(i.code == "INVALID_COMMANDER" for i in result.issues)
+        assert result.is_valid is True
+        assert len(result.issues) == 1
+        assert result.issues[0].code == "DECK_SIZE_BELOW_RECOMMENDED"
+        assert result.issues[0].severity == "warning"
 
     @pytest.mark.asyncio
-    async def test_validate_commander_legendary_creature_ok(
+    async def test_validate_passes_card_attributes(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test validation passes for valid Legendary Creature commander."""
-        # Create a valid commander
-        commander = make_catalog_item(
-            "Elesh Norn, Grand Cenobite",
-            type_line="Legendary Creature — Phyrexian Praetor",
-            cmc=7.0,
-            colors=["W"],
-            mana_cost="{5}{W}{W}",
-        )
-        sample_deck.commander_id = commander.id
+        """Test que los atributos de carta (rarity, subtypes, supertype) se pasan al servicio."""
+        format_uuid = uuid.uuid4()
+        sample_deck.format_id = format_uuid
         mock_session.get = AsyncMock(return_value=sample_deck)
 
-        # 99 card deck + commander
-        commander_item = make_library_item(commander, quantity=1)
-        other = make_catalog_item("Other Card")
-        other_item = make_library_item(other, quantity=98)
+        # Carta con atributos tipo Lairen
+        lairen_card = make_catalog_item("Rey Dragón")
+        lairen_card.rarity = "rare"
+        lairen_card.attributes = {
+            "subtypes": ["Dragón", "Realeza"],
+            "supertype": "Realeza",
+        }
+        item = make_library_item(lairen_card, quantity=1)
 
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (commander_item, commander),
-            (other_item, other),
+        mock_items = MagicMock()
+        mock_items.all = MagicMock(return_value=[(item, lairen_card)])
+        mock_items.one_or_none = MagicMock(return_value=("guardian", "lairen"))
+
+        mock_session.execute = AsyncMock(side_effect=[
+            MagicMock(one_or_none=MagicMock(return_value=("guardian", "lairen"))),
+            mock_items,
         ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
 
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
+        with patch(
+            "library_service.deckbuilder.validator.RulesServiceClient"
+        ) as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.validate_deck = AsyncMock(return_value={
+                "valid": True,
+                "format": "Guardian",
+                "game": "lairen",
+                "errors": [],
+                "warnings": [],
+                "stats": {},
+            })
+            mock_client.close = AsyncMock()
+            mock_cls.return_value = mock_client
 
-        # Should NOT have INVALID_COMMANDER issue
-        assert not any(i.code == "INVALID_COMMANDER" for i in result.issues)
+            validator = DeckValidator(mock_session)
+            await validator.validate(uuid.uuid4())
 
-    @pytest.mark.asyncio
-    async def test_validate_color_identity_violation(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation catches cards outside commander's color identity."""
-        # Commander: mono-white (W only)
-        commander = make_catalog_item(
-            "Elesh Norn, Grand Cenobite",
-            type_line="Legendary Creature — Phyrexian Praetor",
-            cmc=7.0,
-            colors=["W"],
-            color_identity=["W"],
-            mana_cost="{5}{W}{W}",
-        )
-        sample_deck.commander_id = commander.id
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Lightning Bolt is RED - outside mono-white identity
-        bolt = make_catalog_item(
-            "Lightning Bolt",
-            type_line="Instant",
-            cmc=1.0,
-            colors=["R"],
-            color_identity=["R"],
-            mana_cost="{R}",
-        )
-        commander_item = make_library_item(commander, quantity=1)
-        bolt_item = make_library_item(bolt, quantity=98)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (commander_item, commander),
-            (bolt_item, bolt),
-        ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
-
-        assert result.is_valid is False
-        assert any(i.code == "COLOR_IDENTITY_VIOLATION" for i in result.issues)
-
-        # Check issue details
-        color_issue = next(i for i in result.issues if i.code == "COLOR_IDENTITY_VIOLATION")
-        assert color_issue.details["card_name"] == "Lightning Bolt"
-        assert "R" in color_issue.details["outside_colors"]
-
-    @pytest.mark.asyncio
-    async def test_validate_color_identity_within_identity(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation passes for cards within commander's color identity."""
-        # Commander: Esper (WUB)
-        commander = make_catalog_item(
-            "Oloro, Ageless Ascetic",
-            type_line="Legendary Creature — Giant Soldier",
-            cmc=5.0,
-            colors=["W", "U", "B"],
-            color_identity=["W", "U", "B"],
-            mana_cost="{3}{W}{U}{B}",
-        )
-        sample_deck.commander_id = commander.id
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Swords to Plowshares is WHITE - within WUB
-        swords = make_catalog_item(
-            "Swords to Plowshares",
-            type_line="Instant",
-            cmc=1.0,
-            colors=["W"],
-            color_identity=["W"],
-            mana_cost="{W}",
-        )
-        # Counterspell is BLUE - within WUB
-        counter = make_catalog_item(
-            "Counterspell",
-            type_line="Instant",
-            cmc=2.0,
-            colors=["U"],
-            color_identity=["U"],
-            mana_cost="{U}{U}",
-        )
-        # Thoughtseize is BLACK - within WUB
-        seize = make_catalog_item(
-            "Thoughtseize",
-            type_line="Sorcery",
-            cmc=1.0,
-            colors=["B"],
-            color_identity=["B"],
-            mana_cost="{B}",
-        )
-
-        commander_item = make_library_item(commander, quantity=1)
-        swords_item = make_library_item(swords, quantity=33)
-        counter_item = make_library_item(counter, quantity=33)
-        seize_item = make_library_item(seize, quantity=33)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (commander_item, commander),
-            (swords_item, swords),
-            (counter_item, counter),
-            (seize_item, seize),
-        ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
-
-        # Should NOT have COLOR_IDENTITY_VIOLATION
-        assert not any(i.code == "COLOR_IDENTITY_VIOLATION" for i in result.issues)
-
-    @pytest.mark.asyncio
-    async def test_validate_color_identity_colorless_allowed(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test that colorless cards can go in any commander deck."""
-        # Commander: mono-red (R only)
-        commander = make_catalog_item(
-            "Krenko, Mob Boss",
-            type_line="Legendary Creature — Goblin Warrior",
-            cmc=4.0,
-            colors=["R"],
-            color_identity=["R"],
-            mana_cost="{2}{R}{R}",
-        )
-        sample_deck.commander_id = commander.id
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Sol Ring is colorless - allowed in any deck
-        sol_ring = make_catalog_item(
-            "Sol Ring",
-            type_line="Artifact",
-            cmc=1.0,
-            colors=[],
-            color_identity=[],  # Empty = colorless
-            mana_cost="{1}",
-        )
-        # Lightning Bolt is red - within mono-red
-        bolt = make_catalog_item(
-            "Lightning Bolt",
-            type_line="Instant",
-            cmc=1.0,
-            colors=["R"],
-            color_identity=["R"],
-            mana_cost="{R}",
-        )
-
-        commander_item = make_library_item(commander, quantity=1)
-        sol_ring_item = make_library_item(sol_ring, quantity=1)
-        bolt_item = make_library_item(bolt, quantity=97)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (commander_item, commander),
-            (sol_ring_item, sol_ring),
-            (bolt_item, bolt),
-        ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
-
-        # Should NOT have COLOR_IDENTITY_VIOLATION
-        # Colorless cards are always allowed
-        assert not any(i.code == "COLOR_IDENTITY_VIOLATION" for i in result.issues)
-
-    @pytest.mark.asyncio
-    async def test_validate_color_identity_multicolor_card(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test multicolor card validation against commander identity."""
-        # Commander: Jeskai (URW)
-        commander = make_catalog_item(
-            "Narset, Enlightened Master",
-            type_line="Legendary Creature — Human Monk",
-            cmc=6.0,
-            colors=["U", "R", "W"],
-            color_identity=["U", "R", "W"],
-            mana_cost="{3}{U}{R}{W}",
-        )
-        sample_deck.commander_id = commander.id
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Lightning Helix is RW - within URW
-        helix = make_catalog_item(
-            "Lightning Helix",
-            type_line="Instant",
-            cmc=3.0,
-            colors=["R", "W"],
-            color_identity=["R", "W"],
-            mana_cost="{R}{W}",
-        )
-        # Electrolyze is UR - within URW
-        electrolyze = make_catalog_item(
-            "Electrolyze",
-            type_line="Instant",
-            cmc=3.0,
-            colors=["U", "R"],
-            color_identity=["U", "R"],
-            mana_cost="{1}{U}{R}",
-        )
-        # Doom Blade is B - OUTSIDE URW
-        doom_blade = make_catalog_item(
-            "Doom Blade",
-            type_line="Instant",
-            cmc=2.0,
-            colors=["B"],
-            color_identity=["B"],
-            mana_cost="{1}{B}",
-        )
-
-        commander_item = make_library_item(commander, quantity=1)
-        helix_item = make_library_item(helix, quantity=32)
-        electrolyze_item = make_library_item(electrolyze, quantity=33)
-        doom_blade_item = make_library_item(doom_blade, quantity=33)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (commander_item, commander),
-            (helix_item, helix),
-            (electrolyze_item, electrolyze),
-            (doom_blade_item, doom_blade),
-        ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "commander")
-
-        # Should have COLOR_IDENTITY_VIOLATION for Doom Blade
-        assert result.is_valid is False
-        color_issues = [i for i in result.issues if i.code == "COLOR_IDENTITY_VIOLATION"]
-        assert len(color_issues) == 1
-        assert color_issues[0].details["card_name"] == "Doom Blade"
-
-    @pytest.mark.asyncio
-    async def test_validate_restricted_card_vintage(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test validation catches restricted cards with >1 copy in Vintage."""
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        # Black Lotus is restricted in Vintage (max 1 copy)
-        lotus = make_catalog_item(
-            "Black Lotus",
-            type_line="Artifact",
-            cmc=0.0,
-            colors=[],
-            mana_cost="{0}",
-        )
-        lotus_item = make_library_item(lotus, quantity=2)  # 2 copies = error
-
-        # Add 58 more cards
-        other = make_catalog_item("Other Card")
-        other_item = make_library_item(other, quantity=58)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (lotus_item, lotus),
-            (other_item, other),
-        ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "vintage")
-
-        assert result.is_valid is False
-        assert any(i.code == "RESTRICTED_CARD" for i in result.issues)
-
-    @pytest.mark.asyncio
-    async def test_validate_stats_built_correctly(
-        self, mock_session: AsyncMock, sample_deck: MagicMock
-    ) -> None:
-        """Test that validation builds correct stats."""
-        mock_session.get = AsyncMock(return_value=sample_deck)
-
-        bolt = make_catalog_item("Lightning Bolt", type_line="Instant", cmc=1.0, colors=["R"])
-        bolt_item = make_library_item(bolt, quantity=4)
-
-        bear = make_catalog_item("Grizzly Bears", type_line="Creature — Bear", cmc=2.0, colors=["G"])
-        bear_item = make_library_item(bear, quantity=4)
-
-        mountain = make_catalog_item("Mountain", type_line="Basic Land — Mountain", cmc=0.0, colors=[])
-        mountain_item = make_library_item(mountain, quantity=52)
-
-        mock_result = MagicMock()
-        mock_result.all = MagicMock(return_value=[
-            (bolt_item, bolt),
-            (bear_item, bear),
-            (mountain_item, mountain),
-        ])
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        validator = DeckValidator(mock_session)
-        result = await validator.validate(uuid.uuid4(), "standard")
-
-        assert result.total_cards == 60
-        assert result.unique_cards == 3
-        assert "R" in result.stats["color_distribution"]
-        assert "G" in result.stats["color_distribution"]
+        # Verificar que los atributos Lairen se pasaron al servicio
+        call_kwargs = mock_client.validate_deck.call_args.kwargs
+        cards_sent = call_kwargs["cards"]
+        assert len(cards_sent) == 1
+        assert cards_sent[0]["rarity"] == "rare"
+        assert cards_sent[0]["subtypes"] == ["Dragón", "Realeza"]
+        assert cards_sent[0]["supertype"] == "Realeza"
 
 
 # ================================================================================
@@ -1111,8 +718,8 @@ class TestDeckSuggester:
     @pytest.fixture(autouse=True)
     def mock_vector_unavailable(self, monkeypatch: Any) -> None:
         """Mockear VectorServiceClient como no disponible para todos los tests de esta clase."""
-        from library_service.services.vector_client import VectorServiceError
         import library_service.deckbuilder.suggester as suggester_module
+        from library_service.services.vector_client import VectorServiceError
 
         def _raise(*args: Any, **kwargs: Any) -> None:
             raise VectorServiceError("Vector Service no disponible en tests")
@@ -1235,10 +842,10 @@ class TestDeckSuggester:
         assert "Lightning Bolt" in suggested_names
 
     @pytest.mark.asyncio
-    async def test_suggest_falls_back_to_local_rules_when_service_unavailable(
+    async def test_suggest_no_banned_filter_when_service_unavailable(
         self, mock_session: AsyncMock, sample_deck: MagicMock
     ) -> None:
-        """Test que el suggester usa reglas locales si Rules Service no está disponible."""
+        """Test que sin Rules Service no hay filtro de banned (no hay fallback local)."""
         from library_service.services.rules_client import RulesServiceError
 
         sample_deck.format_id = None
@@ -1272,7 +879,7 @@ class TestDeckSuggester:
             mock_empty,
         ])
 
-        # Rules Service no disponible → fallback a reglas locales
+        # Rules Service no disponible → no hay filtro de banned
         with patch(
             "library_service.deckbuilder.suggester.RulesServiceClient",
             autospec=True,
@@ -1287,9 +894,9 @@ class TestDeckSuggester:
             result = await suggester.suggest(uuid.uuid4(), format_name="modern")
 
         assert result is not None
-        # Splinter Twin is banned in Modern local rules → should be filtered
+        # Sin Rules Service, no hay filtro de banned → Splinter Twin aparece
         suggested_names = [s.card_name for s in result.suggestions]
-        assert "Splinter Twin" not in suggested_names
+        assert "Splinter Twin" in suggested_names
         assert "Lightning Bolt" in suggested_names
 
     @pytest.mark.asyncio

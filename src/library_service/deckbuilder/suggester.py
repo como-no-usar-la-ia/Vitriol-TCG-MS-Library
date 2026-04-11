@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from library_service.db.models import Deck, DeckCard, UserLibrary
 from library_service.db.repository import LibraryRepository
-from library_service.deckbuilder.format_rules import get_format_rules
 from library_service.services.rules_client import RulesServiceClient
 from library_service.services.vector_client import VectorServiceClient, VectorServiceError
 
@@ -157,16 +156,15 @@ class DeckSuggester:
 
         # Get format rules for banned card filtering
         format_to_use = format_name or await self._get_format_name_from_id(deck.format_id)
-        rules = get_format_rules(format_to_use) if format_to_use else None
 
-        # Obtener cartas baneadas del Rules Service (autoritativo), fallback local
+        # Obtener cartas baneadas del Rules Service
         banned_cards: frozenset[str] = frozenset()
         if format_to_use:
             try:
                 rules_client = RulesServiceClient()
                 banned_cards = await rules_client.get_banned_cards("mtg", format_to_use)
             except Exception:
-                banned_cards = rules.banned_cards if rules else frozenset()
+                banned_cards = frozenset()
 
         # Fetch composición del mazo (DeckCard → lista abstracta)
         items_stmt = (
