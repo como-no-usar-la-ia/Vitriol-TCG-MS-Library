@@ -567,10 +567,49 @@ class LibraryRepository:
         )
         foil_items = foil_result.scalar() or 0
 
+        # Breakdown por color e tipo (requiere join con catalog_item)
+        color_breakdown: dict[str, int] = {}
+        type_breakdown: dict[str, int] = {}
+        if CatalogItem is not None:
+            color_rows = await self._session.execute(
+                text("""
+                    SELECT
+                        jsonb_array_elements_text(ci.attributes->'color_identity') AS color,
+                        CAST(SUM(li.quantity) AS INTEGER) AS cnt
+                    FROM library_item li
+                    JOIN catalog_item ci ON li.catalog_item_id = ci.id
+                    WHERE li.library_id = :lib_id
+                    GROUP BY color
+                    ORDER BY color
+                """),
+                {"lib_id": str(library_id)},
+            )
+            color_breakdown = {row.color: row.cnt for row in color_rows.fetchall()}
+
+            type_rows = await self._session.execute(
+                text("""
+                    SELECT
+                        REVERSE(SPLIT_PART(REVERSE(TRIM(SPLIT_PART(ci.type_line, ' \u2014 ', 1))), ' ', 1)) AS main_type,
+                        CAST(COUNT(*) AS INTEGER) AS cnt
+                    FROM library_item li
+                    JOIN catalog_item ci ON li.catalog_item_id = ci.id
+                    WHERE li.library_id = :lib_id
+                      AND ci.type_line IS NOT NULL
+                      AND ci.type_line <> ''
+                    GROUP BY main_type
+                    ORDER BY cnt DESC
+                    LIMIT 10
+                """),
+                {"lib_id": str(library_id)},
+            )
+            type_breakdown = {row.main_type: row.cnt for row in type_rows.fetchall()}
+
         return {
             "total_items": total_items,
             "total_cards": total_cards,
             "foil_items": foil_items,
+            "color_breakdown": color_breakdown,
+            "type_breakdown": type_breakdown,
         }
 
     # Location methods

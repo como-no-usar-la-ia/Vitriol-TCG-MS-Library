@@ -320,3 +320,61 @@ async def test_get_stats(db_session: AsyncSession, sample_library: UserLibrary) 
     assert stats["total_items"] == 2
     assert stats["total_cards"] == 8
     assert stats["foil_items"] == 1
+    assert "color_breakdown" in stats
+    assert "type_breakdown" in stats
+
+
+from .conftest import catalog_required  # noqa: E402
+
+
+@catalog_required
+@pytest.mark.asyncio
+async def test_get_stats_breakdown(
+    db_session: AsyncSession,
+    sample_library: UserLibrary,
+) -> None:
+    """color_breakdown y type_breakdown se calculan cuando catalog está disponible."""
+    from library_service.db.models import LibraryItem
+    from mtcg_common.db.catalog import CatalogItem
+    from sqlalchemy import text as sa_text
+
+    result = await db_session.execute(sa_text("SELECT id FROM game WHERE code = 'mtg'"))
+    game_id = result.scalar_one()
+
+    creature = CatalogItem(
+        game_id=game_id,
+        canonical_name="Test Creature",
+        set_code="tst",
+        collector_number="1",
+        rarity="common",
+        type_line="Creature — Human",
+        attributes={"color_identity": ["W", "U"]},
+    )
+    instant = CatalogItem(
+        game_id=game_id,
+        canonical_name="Test Instant",
+        set_code="tst",
+        collector_number="2",
+        rarity="common",
+        type_line="Instant",
+        attributes={"color_identity": ["U"]},
+    )
+    db_session.add_all([creature, instant])
+    await db_session.flush()
+
+    db_session.add_all([
+        LibraryItem(library_id=sample_library.id, catalog_item_id=creature.id, quantity=2, condition=1),
+        LibraryItem(library_id=sample_library.id, catalog_item_id=instant.id, quantity=1, condition=1),
+    ])
+    await db_session.commit()
+
+    repo = LibraryRepository(db_session)
+    stats = await repo.get_stats(sample_library.id)
+
+    cb = stats["color_breakdown"]
+    assert cb.get("W", 0) >= 1
+    assert cb.get("U", 0) >= 1
+
+    tb = stats["type_breakdown"]
+    assert tb.get("Creature", 0) >= 1
+    assert tb.get("Instant", 0) >= 1
