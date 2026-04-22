@@ -20,7 +20,7 @@ from library_service.api.schemas import (
     LocationUpdate,
     LocationWithStats,
 )
-from library_service.db.models import card_condition_from_string, card_condition_to_string
+from library_service.db.models import audit_action_from_string, audit_action_to_string, card_condition_from_string, card_condition_to_string
 from library_service.db.repository import LibraryRepository
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,8 @@ class LibraryItemResponse(BaseModel):
     catalog_item_id: uuid.UUID
     catalog_card_id: str  # Same as catalog_item_id but as string for BFF compatibility
     card_name: str  # Card name from catalog_item join
+    set_name: str | None = None  # Set name from catalog_item (e.g. "Innistrad")
+    artist: str | None = None  # Artist name from catalog_item attributes
     image_uri: str | None = None  # Card image URL from catalog_item join
     quantity: int
     condition: str  # Converted from integer enum to string for API compatibility
@@ -179,17 +181,25 @@ async def list_library(
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
 
-    # Fetch all names and image URIs in a single query
+    # Fetch all names, set names, artists and image URIs in a single query
     card_names: dict[uuid.UUID, str] = {}
+    card_set_names: dict[uuid.UUID, str | None] = {}
+    card_artists: dict[uuid.UUID, str | None] = {}
     card_images: dict[uuid.UUID, str | None] = {}
     if catalog_ids:
-        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name, CatalogItem.image_uri).where(
-            CatalogItem.id.in_(catalog_ids)
-        )
+        card_stmt = select(
+            CatalogItem.id,
+            CatalogItem.canonical_name,
+            CatalogItem.set_name,
+            CatalogItem.image_uri,
+            CatalogItem.attributes["artist"].astext.label("artist"),
+        ).where(CatalogItem.id.in_(catalog_ids))
         card_result = await session.execute(card_stmt)
         for row in card_result:
             card_names[row[0]] = row[1]
-            card_images[row[0]] = row[2]
+            card_set_names[row[0]] = row[2]
+            card_artists[row[0]] = row[4]
+            card_images[row[0]] = row[3]
 
     # Collect all location_ids and fetch location names in bulk
     location_ids = {item.location_id for item in items if item.location_id}
@@ -217,6 +227,8 @@ async def list_library(
                 catalog_item_id=item.catalog_item_id,
                 catalog_card_id=str(item.catalog_item_id),
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
+                set_name=card_set_names.get(item.catalog_item_id),
+                artist=card_artists.get(item.catalog_item_id),
                 image_uri=card_images.get(item.catalog_item_id),
                 quantity=item.quantity,
                 condition=card_condition_to_string(item.condition),
@@ -371,6 +383,71 @@ async def get_library_stats(
     return LibraryStatsResponse(**stats)
 
 
+class AuditLogEntryResponse(BaseModel):
+    """Single audit log entry."""
+
+    id: uuid.UUID
+    library_item_id: uuid.UUID
+    action: str  # "added", "updated", "removed"
+    delta: dict
+    actor: str | None = None
+    reason: str | None = None
+    correlation_id: str | None = None
+    occurred_at: str
+
+
+class AuditLogResponse(BaseModel):
+    """Paginated audit log response."""
+
+    entries: list[AuditLogEntryResponse]
+    total: int
+    limit: int
+
+
+@router.get("/audit", response_model=AuditLogResponse)
+async def get_audit_log(
+    session: DbSession,
+    tenant_id: TenantId,
+    user_id: UserId,
+    limit: int = Query(20, ge=1, le=100, description="Max entries to return"),
+    action: str | None = Query(None, description="Filter by action: added, updated, removed"),
+) -> AuditLogResponse:
+    """Get audit log for the user's library.
+
+    Returns the most recent changes to the collection.
+    """
+    repo = LibraryRepository(session)
+
+    # Get or create library
+    library = await repo.get_or_create_library(tenant_id, user_id)
+
+    # Get audit log
+    entries = await repo.get_audit_log(library_id=library.id, limit=limit)
+
+    # Filtrar por acción si se solicita
+    if action:
+        action_int = audit_action_from_string(action)
+        entries = [e for e in entries if e.action == action_int]
+
+    return AuditLogResponse(
+        entries=[
+            AuditLogEntryResponse(
+                id=e.id,
+                library_item_id=e.library_item_id,
+                action=audit_action_to_string(e.action),
+                delta=e.delta,
+                actor=e.actor,
+                reason=e.reason,
+                correlation_id=e.correlation_id,
+                occurred_at=e.occurred_at.isoformat() if e.occurred_at else "",
+            )
+            for e in entries
+        ],
+        total=len(entries),
+        limit=limit,
+    )
+
+
 @router.post("/items", response_model=LibraryItemResponse, status_code=status.HTTP_201_CREATED)
 async def create_item(
     request: CreateItemRequest,
@@ -429,11 +506,18 @@ async def create_item(
 
     from library_service.db.models import LibraryLocation
 
-    card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == catalog_item_id)
+    card_stmt = select(
+        CatalogItem.canonical_name,
+        CatalogItem.image_uri,
+        CatalogItem.set_name,
+        CatalogItem.attributes["artist"].astext.label("artist"),
+    ).where(CatalogItem.id == catalog_item_id)
     card_result = await session.execute(card_stmt)
     card_row = card_result.first()
     card_name = card_row[0] if card_row else "Unknown Card"
     image_uri = card_row[1] if card_row else None
+    card_set_name = card_row[2] if card_row else None
+    card_artist = card_row[3] if card_row else None
 
     # Fetch location name if location_id is set
     location_name = None
@@ -455,6 +539,8 @@ async def create_item(
         catalog_item_id=item.catalog_item_id,
         catalog_card_id=str(item.catalog_item_id),
         card_name=card_name,
+        set_name=card_set_name,
+        artist=card_artist,
         image_uri=image_uri,
         quantity=item.quantity,
         condition=card_condition_to_string(item.condition),
@@ -506,11 +592,18 @@ async def get_item(
 
     from library_service.db.models import LibraryLocation
 
-    card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
+    card_stmt = select(
+        CatalogItem.canonical_name,
+        CatalogItem.image_uri,
+        CatalogItem.set_name,
+        CatalogItem.attributes["artist"].astext.label("artist"),
+    ).where(CatalogItem.id == item.catalog_item_id)
     card_result = await session.execute(card_stmt)
     card_row = card_result.first()
     card_name = card_row[0] if card_row else "Unknown Card"
     image_uri = card_row[1] if card_row else None
+    card_set_name = card_row[2] if card_row else None
+    card_artist = card_row[3] if card_row else None
 
     # Fetch location name if location_id is set
     location_name = None
@@ -532,6 +625,8 @@ async def get_item(
         catalog_item_id=item.catalog_item_id,
         catalog_card_id=str(item.catalog_item_id),
         card_name=card_name,
+        set_name=card_set_name,
+        artist=card_artist,
         image_uri=image_uri,
         quantity=item.quantity,
         condition=card_condition_to_string(item.condition),
@@ -613,11 +708,18 @@ async def update_item(
 
         from library_service.db.models import Deck, LibraryLocation
 
-        card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == item.catalog_item_id)
+        card_stmt = select(
+            CatalogItem.canonical_name,
+            CatalogItem.image_uri,
+            CatalogItem.set_name,
+            CatalogItem.attributes["artist"].astext.label("artist"),
+        ).where(CatalogItem.id == item.catalog_item_id)
         card_result = await session.execute(card_stmt)
         card_row = card_result.first()
         card_name = card_row[0] if card_row else "Unknown Card"
         image_uri = card_row[1] if card_row else None
+        card_set_name = card_row[2] if card_row else None
+        card_artist = card_row[3] if card_row else None
 
         location_name = None
         if item.location_id:
@@ -636,6 +738,8 @@ async def update_item(
             catalog_item_id=item.catalog_item_id,
             catalog_card_id=str(item.catalog_item_id),
             card_name=card_name,
+            set_name=card_set_name,
+            artist=card_artist,
             image_uri=image_uri,
             quantity=item.quantity,
             condition=card_condition_to_string(item.condition),
@@ -690,11 +794,18 @@ async def update_item(
 
     from library_service.db.models import LibraryLocation
 
-    card_stmt = select(CatalogItem.canonical_name, CatalogItem.image_uri).where(CatalogItem.id == updated.catalog_item_id)
+    card_stmt = select(
+        CatalogItem.canonical_name,
+        CatalogItem.image_uri,
+        CatalogItem.set_name,
+        CatalogItem.attributes["artist"].astext.label("artist"),
+    ).where(CatalogItem.id == updated.catalog_item_id)
     card_result = await session.execute(card_stmt)
     card_row = card_result.first()
     card_name = card_row[0] if card_row else "Unknown Card"
     image_uri = card_row[1] if card_row else None
+    card_set_name = card_row[2] if card_row else None
+    card_artist = card_row[3] if card_row else None
 
     # Fetch location name if location_id is set
     location_name = None
@@ -716,6 +827,8 @@ async def update_item(
         catalog_item_id=updated.catalog_item_id,
         catalog_card_id=str(updated.catalog_item_id),
         card_name=card_name,
+        set_name=card_set_name,
+        artist=card_artist,
         image_uri=image_uri,
         quantity=updated.quantity,
         condition=card_condition_to_string(updated.condition),
@@ -1120,17 +1233,25 @@ async def get_location_items(
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
 
-    # Fetch all names and image URIs in a single query
+    # Fetch all names, set names, artists and image URIs in a single query
     card_names: dict[uuid.UUID, str] = {}
+    card_set_names: dict[uuid.UUID, str | None] = {}
+    card_artists: dict[uuid.UUID, str | None] = {}
     card_images: dict[uuid.UUID, str | None] = {}
     if catalog_ids:
-        card_stmt = select(CatalogItem.id, CatalogItem.canonical_name, CatalogItem.image_uri).where(
-            CatalogItem.id.in_(catalog_ids)
-        )
+        card_stmt = select(
+            CatalogItem.id,
+            CatalogItem.canonical_name,
+            CatalogItem.set_name,
+            CatalogItem.image_uri,
+            CatalogItem.attributes["artist"].astext.label("artist"),
+        ).where(CatalogItem.id.in_(catalog_ids))
         card_result = await session.execute(card_stmt)
         for row in card_result:
             card_names[row[0]] = row[1]
-            card_images[row[0]] = row[2]
+            card_set_names[row[0]] = row[2]
+            card_artists[row[0]] = row[4]
+            card_images[row[0]] = row[3]
 
     # Collect all location_ids and fetch location names in bulk
     loc_ids = {item.location_id for item in items if item.location_id}
@@ -1158,6 +1279,8 @@ async def get_location_items(
                 catalog_item_id=item.catalog_item_id,
                 catalog_card_id=str(item.catalog_item_id),
                 card_name=card_names.get(item.catalog_item_id, "Unknown Card"),
+                set_name=card_set_names.get(item.catalog_item_id),
+                artist=card_artists.get(item.catalog_item_id),
                 image_uri=card_images.get(item.catalog_item_id),
                 quantity=item.quantity,
                 condition=card_condition_to_string(item.condition),
