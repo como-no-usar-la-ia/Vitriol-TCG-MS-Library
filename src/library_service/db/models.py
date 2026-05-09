@@ -204,6 +204,7 @@ class Deck(Base):
     estimated_price: Mapped[int | None] = mapped_column(nullable=True)  # cents
     is_public: Mapped[bool] = mapped_column(default=False, nullable=False)
     is_archived: Mapped[bool] = mapped_column(default=False, nullable=False)
+    is_visible: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -259,6 +260,7 @@ class LibraryItem(Base):
         ForeignKey("deck.id", ondelete="SET NULL"), nullable=True,
     )
     is_sideboard: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_for_sale: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # Card identification - references catalog_item table (FK enforced at DB level,
     # not in SQLAlchemy model since catalog_item belongs to catalog service)

@@ -39,6 +39,41 @@ class TestDeckAPI:
         assert data["card_count"] == 0
         assert data["is_archived"] is False
 
+    async def test_deck_response_includes_game_code(
+        self,
+        http_client: AsyncClient,
+        game_id: uuid.UUID,
+    ):
+        """Deck responses deben incluir game_code para que el cliente no hardcodee 'mtg'."""
+        # create
+        create_resp = await http_client.post(
+            "/decks",
+            json={"name": "GameCode Test Deck", "game_id": str(game_id)},
+        )
+        assert create_resp.status_code == 201
+        created = create_resp.json()
+        assert created.get("game_code") == "mtg"
+
+        deck_id = created["id"]
+
+        # get single
+        get_resp = await http_client.get(f"/decks/{deck_id}")
+        assert get_resp.status_code == 200
+        assert get_resp.json().get("game_code") == "mtg"
+
+        # list
+        list_resp = await http_client.get("/decks")
+        assert list_resp.status_code == 200
+        matching = [d for d in list_resp.json()["items"] if d["id"] == deck_id]
+        assert matching and matching[0].get("game_code") == "mtg"
+
+        # update
+        update_resp = await http_client.patch(
+            f"/decks/{deck_id}", json={"name": "GameCode Updated"}
+        )
+        assert update_resp.status_code == 200
+        assert update_resp.json().get("game_code") == "mtg"
+
     async def test_create_deck_with_location(
         self,
         http_client: AsyncClient,
@@ -572,3 +607,81 @@ class TestDeckCardAPI:
         """DELETE de una carta inexistente → 404."""
         resp = await http_client.delete(f"/decks/{deck_id}/cards/{uuid.uuid4()}")
         assert resp.status_code == 404
+
+
+class TestDeckVisibility:
+    """Tests para el campo is_visible en Deck."""
+
+    async def test_is_visible_defaults_false(
+        self,
+        http_client: AsyncClient,
+        test_game: uuid.UUID,
+    ) -> None:
+        """Deck creado sin is_visible → False por defecto."""
+        resp = await http_client.post(
+            "/decks",
+            json={"name": "Visibility Test Deck", "game_id": str(test_game)},
+        )
+        assert resp.status_code == 201
+        assert resp.json()["is_visible"] is False
+
+    async def test_update_deck_is_visible(
+        self,
+        http_client: AsyncClient,
+        test_game: uuid.UUID,
+    ) -> None:
+        """PATCH /decks/{id} con is_visible=True → actualiza y persiste."""
+        create_resp = await http_client.post(
+            "/decks",
+            json={"name": "Toggle Visible Deck", "game_id": str(test_game)},
+        )
+        assert create_resp.status_code == 201
+        deck_id = create_resp.json()["id"]
+
+        patch_resp = await http_client.patch(
+            f"/decks/{deck_id}",
+            json={"is_visible": True},
+        )
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["is_visible"] is True
+
+        get_resp = await http_client.get(f"/decks/{deck_id}")
+        assert get_resp.status_code == 200
+        assert get_resp.json()["is_visible"] is True
+
+    async def test_is_visible_defaults_false(
+        self,
+        http_client: AsyncClient,
+        test_game: uuid.UUID,
+    ) -> None:
+        """Deck creado sin is_visible → False por defecto."""
+        resp = await http_client.post(
+            "/decks",
+            json={"name": "Visibility Test Deck", "game_id": str(test_game)},
+        )
+        assert resp.status_code == 201
+        assert resp.json()["is_visible"] is False
+
+    async def test_update_deck_is_visible(
+        self,
+        http_client: AsyncClient,
+        test_game: uuid.UUID,
+    ) -> None:
+        """PATCH /decks/{id} con is_visible=True → actualiza y persiste."""
+        create_resp = await http_client.post(
+            "/decks",
+            json={"name": "Toggle Visible Deck", "game_id": str(test_game)},
+        )
+        assert create_resp.status_code == 201
+        deck_id = create_resp.json()["id"]
+
+        patch_resp = await http_client.patch(
+            f"/decks/{deck_id}",
+            json={"is_visible": True},
+        )
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["is_visible"] is True
+
+        get_resp = await http_client.get(f"/decks/{deck_id}")
+        assert get_resp.status_code == 200
+        assert get_resp.json()["is_visible"] is True

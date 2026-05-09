@@ -22,12 +22,12 @@ from library_service.db.models import (
 
 logger = logging.getLogger(__name__)
 
-# Import CatalogItem for joins - shared database
+# Import shared catalog models for joins - shared database
 try:
-    from mtcg_common.db.catalog import CatalogItem
+    from mtcg_common.db.catalog import CatalogItem, Game
 except ImportError:
-    # Fallback for when catalog service is not installed
     CatalogItem = None  # type: ignore[misc,assignment]
+    Game = None  # type: ignore[misc,assignment]
     logger.warning("CatalogItem model not available - catalog filters disabled")
 
 
@@ -172,6 +172,7 @@ class LibraryRepository:
         max_price: float | None = None,
         catalog_item_id: str | None = None,
         location_id: uuid.UUID | None = None,
+        is_for_sale: bool | None = None,
     ) -> tuple[list[LibraryItem], int]:
         """Get items from library with pagination and filtering.
 
@@ -261,6 +262,8 @@ class LibraryRepository:
             conditions.append(LibraryItem.catalog_item_id == uuid.UUID(catalog_item_id))
         if location_id:
             conditions.append(LibraryItem.location_id == location_id)
+        if is_for_sale is not None:
+            conditions.append(LibraryItem.is_for_sale == is_for_sale)
 
         if conditions:
             query = query.where(and_(*conditions))
@@ -567,9 +570,10 @@ class LibraryRepository:
         )
         foil_items = foil_result.scalar() or 0
 
-        # Breakdown por color e tipo (requiere join con catalog_item)
+        # Breakdown por color, tipo y set (requiere join con catalog_item)
         color_breakdown: dict[str, int] = {}
         type_breakdown: dict[str, int] = {}
+        set_breakdown: dict[str, int] = {}
         if CatalogItem is not None:
             color_rows = await self._session.execute(
                 text("""
@@ -604,12 +608,47 @@ class LibraryRepository:
             )
             type_breakdown = {row.main_type: row.cnt for row in type_rows.fetchall()}
 
+            set_rows = await self._session.execute(
+                text("""
+                    SELECT
+                        COALESCE(NULLIF(ci.set_name, ''), ci.set_code) AS set_label,
+                        CAST(SUM(li.quantity) AS INTEGER) AS cnt
+                    FROM library_item li
+                    JOIN catalog_item ci ON li.catalog_item_id = ci.id
+                    WHERE li.library_id = :lib_id
+                    GROUP BY set_label
+                    ORDER BY cnt DESC
+                    LIMIT 15
+                """),
+                {"lib_id": str(library_id)},
+            )
+            set_breakdown = {row.set_label: row.cnt for row in set_rows.fetchall()}
+
+        timeline_rows = await self._session.execute(
+            text("""
+                SELECT
+                    TO_CHAR(DATE_TRUNC('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS month,
+                    CAST(SUM(quantity) AS INTEGER) AS cards_added
+                FROM library_item
+                WHERE library_id = :lib_id
+                GROUP BY DATE_TRUNC('month', created_at AT TIME ZONE 'UTC')
+                ORDER BY DATE_TRUNC('month', created_at AT TIME ZONE 'UTC') ASC
+            """),
+            {"lib_id": str(library_id)},
+        )
+        collection_timeline = [
+            {"month": row.month, "cards_added": row.cards_added}
+            for row in timeline_rows.fetchall()
+        ]
+
         return {
             "total_items": total_items,
             "total_cards": total_cards,
             "foil_items": foil_items,
             "color_breakdown": color_breakdown,
             "type_breakdown": type_breakdown,
+            "set_breakdown": set_breakdown,
+            "collection_timeline": collection_timeline,
         }
 
     # Location methods
@@ -988,6 +1027,7 @@ class LibraryRepository:
         location_id: uuid.UUID | None = None,
         is_archived: bool | None = False,
         include_archived: bool = False,
+        is_visible: bool | None = None,
     ) -> list[Deck]:
         """Get all decks for a user with optional filters.
 
@@ -999,6 +1039,7 @@ class LibraryRepository:
             location_id: Filter by location/container
             is_archived: Filter by archived status
             include_archived: If True, include archived decks
+            is_visible: Filter by visibility (None = no filter)
 
         Returns:
             List of Deck instances with card_count calculated from actual items
@@ -1017,6 +1058,8 @@ class LibraryRepository:
             logger.info(f"Filtering decks by location_id={location_id}")
         if not include_archived and is_archived is not None:
             conditions.append(Deck.is_archived == is_archived)
+        if is_visible is not None:
+            conditions.append(Deck.is_visible == is_visible)
 
         # Subquery: card_count desde DeckCard (lista abstracta del mazo)
         card_count_subquery = (
@@ -1055,6 +1098,7 @@ class LibraryRepository:
         location_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[valid-type,assignment]
         format_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[valid-type,assignment]
         is_archived: bool | None | type(Ellipsis) = ...,  # type: ignore[valid-type,assignment]
+        is_visible: bool | None | type(Ellipsis) = ...,  # type: ignore[valid-type,assignment]
         commander_id: uuid.UUID | None | type(Ellipsis) = ...,  # type: ignore[valid-type,assignment]
     ) -> Deck | None:
         """Update a deck.
@@ -1087,6 +1131,8 @@ class LibraryRepository:
             deck.format_id = format_id  # type: ignore[assignment]  # Can be set to None
         if is_archived is not ... and is_archived is not None:
             deck.is_archived = is_archived
+        if is_visible is not ... and is_visible is not None:
+            deck.is_visible = is_visible
         if commander_id is not ...:
             logger.info(f"Setting commander_id to: {commander_id}")
             deck.commander_id = commander_id  # type: ignore[assignment]  # Can be set to None
@@ -1417,3 +1463,25 @@ class LibraryRepository:
             delete(DeckCard).where(DeckCard.id == deck_card_id)
         )
         return result.rowcount > 0  # type: ignore[attr-defined,no-any-return]
+
+    # ========================================
+    # Game helpers
+    # ========================================
+
+    async def get_game_code(self, game_id: uuid.UUID) -> str | None:
+        """Retorna el code de un juego dado su UUID."""
+        if Game is None:
+            return None
+        result = await self._session.execute(
+            select(Game.code).where(Game.id == game_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_game_codes(self, game_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Retorna un mapa game_id → code para un conjunto de IDs (evita N+1)."""
+        if Game is None or not game_ids:
+            return {}
+        result = await self._session.execute(
+            select(Game.id, Game.code).where(Game.id.in_(game_ids))
+        )
+        return {row.id: row.code for row in result.all()}

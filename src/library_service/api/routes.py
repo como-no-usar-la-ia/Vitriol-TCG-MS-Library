@@ -20,7 +20,12 @@ from library_service.api.schemas import (
     LocationUpdate,
     LocationWithStats,
 )
-from library_service.db.models import audit_action_from_string, audit_action_to_string, card_condition_from_string, card_condition_to_string
+from library_service.db.models import (
+    audit_action_from_string,
+    audit_action_to_string,
+    card_condition_from_string,
+    card_condition_to_string,
+)
 from library_service.db.repository import LibraryRepository
 
 logger = logging.getLogger(__name__)
@@ -50,6 +55,7 @@ class LibraryItemResponse(BaseModel):
     deck_id: uuid.UUID | None = None
     deck_name: str | None = None
     is_sideboard: bool = False
+    is_for_sale: bool = False
     created_at: str
     updated_at: str
 
@@ -103,6 +109,7 @@ class UpdateItemRequest(BaseModel):
     location_id: uuid.UUID | None = Field(None, description="New location ID (null to unlocate)")
     deck_id: uuid.UUID | None = Field(None, description="New deck ID (null to remove from deck)")
     is_sideboard: bool | None = Field(None, description="New sideboard status")
+    is_for_sale: bool | None = Field(None, description="Mark card as for sale")
     catalog_item_id: uuid.UUID | None = Field(None, description="Change the edition (catalog_item_id of same card)")
 
 
@@ -131,6 +138,7 @@ async def list_library(
     max_price: float | None = Query(None, ge=0, description="Filter by maximum USD price"),
     catalog_card_id: str | None = Query(None, description="Filter by catalog card ID (exact match)"),
     location_id: uuid.UUID | None = Query(None, description="Filter by location UUID"),
+    is_for_sale: bool | None = Query(None, description="Filter by for-sale status"),
 ) -> LibraryListResponse:
     """List items in the user's library.
 
@@ -170,6 +178,7 @@ async def list_library(
         max_price=max_price,
         catalog_item_id=catalog_card_id,
         location_id=location_id,
+        is_for_sale=is_for_sale,
     )
 
     # Fetch card names from catalog_item in bulk
@@ -241,6 +250,7 @@ async def list_library(
                 deck_id=item.deck_id,
                 deck_name=deck_names.get(item.deck_id) if item.deck_id else None,
                 is_sideboard=item.is_sideboard,
+                is_for_sale=item.is_for_sale,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )
@@ -553,6 +563,7 @@ async def create_item(
         deck_id=item.deck_id,
         deck_name=deck_name,
         is_sideboard=item.is_sideboard,
+        is_for_sale=item.is_for_sale,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -639,6 +650,7 @@ async def get_item(
         deck_id=item.deck_id,
         deck_name=deck_name,
         is_sideboard=item.is_sideboard,
+        is_for_sale=item.is_for_sale,
         created_at=item.created_at.isoformat() if item.created_at else "",
         updated_at=item.updated_at.isoformat() if item.updated_at else "",
     )
@@ -698,6 +710,9 @@ async def update_item(
     if request.is_sideboard is not None and request.is_sideboard != item.is_sideboard:
         delta["is_sideboard"] = {"old": item.is_sideboard, "new": request.is_sideboard}
 
+    if request.is_for_sale is not None and request.is_for_sale != item.is_for_sale:
+        delta["is_for_sale"] = {"old": item.is_for_sale, "new": request.is_for_sale}
+
     if request.catalog_item_id is not None and request.catalog_item_id != item.catalog_item_id:
         delta["catalog_item_id"] = {"old": str(item.catalog_item_id), "new": str(request.catalog_item_id)}
 
@@ -752,6 +767,7 @@ async def update_item(
             deck_id=item.deck_id,
             deck_name=deck_name,
             is_sideboard=item.is_sideboard,
+            is_for_sale=item.is_for_sale,
             created_at=item.created_at.isoformat() if item.created_at else "",
             updated_at=item.updated_at.isoformat() if item.updated_at else "",
         )
@@ -766,6 +782,7 @@ async def update_item(
         location_id=request.location_id,
         deck_id=request.deck_id,
         is_sideboard=request.is_sideboard,
+        is_for_sale=request.is_for_sale,
         catalog_item_id=request.catalog_item_id,
     )
 
@@ -841,6 +858,7 @@ async def update_item(
         deck_id=updated.deck_id,
         deck_name=deck_name,
         is_sideboard=updated.is_sideboard,
+        is_for_sale=updated.is_for_sale,
         created_at=updated.created_at.isoformat() if updated.created_at else "",
         updated_at=updated.updated_at.isoformat() if updated.updated_at else "",
     )
@@ -1293,6 +1311,7 @@ async def get_location_items(
                 deck_id=item.deck_id,
                 deck_name=deck_names_loc.get(item.deck_id) if item.deck_id else None,
                 is_sideboard=item.is_sideboard,
+                is_for_sale=item.is_for_sale,
                 created_at=item.created_at.isoformat() if item.created_at else "",
                 updated_at=item.updated_at.isoformat() if item.updated_at else "",
             )

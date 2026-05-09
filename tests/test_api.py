@@ -722,3 +722,34 @@ async def test_library_items_tenant_isolation(
         assert list_resp.json()["total"] == 0
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_update_item_is_for_sale(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
+    """PATCH /library/items/{id} con is_for_sale=True → actualiza y aparece en respuesta."""
+    from library_service.db.models import LibraryItem, UserLibrary
+
+    library = UserLibrary(tenant_id=ensure_test_tenant, user_id="test-user")
+    db_session.add(library)
+    await db_session.flush()
+
+    item = LibraryItem(
+        library_id=library.id,
+        catalog_item_id=uuid.uuid4(),
+        quantity=1,
+        condition=1,
+    )
+    db_session.add(item)
+    await db_session.commit()
+
+    assert item.is_for_sale is False
+
+    response = await http_client.patch(
+        f"/library/items/{item.id}",
+        json={"is_for_sale": True},
+        headers={"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["is_for_sale"] is True

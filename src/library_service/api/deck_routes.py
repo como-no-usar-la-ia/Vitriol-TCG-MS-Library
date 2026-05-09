@@ -31,12 +31,14 @@ class DeckResponse(BaseModel):
     id: uuid.UUID
     name: str
     game_id: uuid.UUID
+    game_code: str | None = None
     format_id: uuid.UUID | None = None
     description: str | None = None
     location_id: uuid.UUID | None = None
     commander_id: uuid.UUID | None = None
     card_count: int
     is_archived: bool
+    is_visible: bool = False
     created_at: str
     updated_at: str
 
@@ -69,6 +71,7 @@ class DeckUpdateRequest(BaseModel):
     location_id: uuid.UUID | None = Field(None, description="Location where deck is stored (null to unset)")
     format_id: uuid.UUID | None = Field(None, description="Format UUID")
     is_archived: bool | None = Field(None, description="Archive/unarchive deck")
+    is_visible: bool | None = Field(None, description="Make deck visible to friends")
     commander_id: uuid.UUID | None = Field(None, description="Commander card ID (for Commander format)")
 
 
@@ -120,18 +123,20 @@ class DeckCardListResponse(BaseModel):
 # ========================================
 
 
-def _deck_to_response(deck: Any) -> DeckResponse:
+def _deck_to_response(deck: Any, game_code: str | None = None) -> DeckResponse:
     """Convert Deck model to response schema."""
     return DeckResponse(
         id=deck.id,
         name=deck.name,
         game_id=deck.game_id,
+        game_code=game_code,
         format_id=deck.format_id,
         description=deck.description,
         location_id=deck.location_id,
         commander_id=deck.commander_id,
         card_count=deck.card_count,
         is_archived=deck.is_archived,
+        is_visible=deck.is_visible,
         created_at=deck.created_at.isoformat() if deck.created_at else "",
         updated_at=deck.updated_at.isoformat() if deck.updated_at else "",
     )
@@ -176,7 +181,8 @@ async def create_deck(
     await session.commit()
     logger.info(f"Created deck {deck.id} for user {user_id}")
 
-    return _deck_to_response(deck)
+    game_code = await repo.get_game_code(deck.game_id)
+    return _deck_to_response(deck, game_code)
 
 
 @router.get("", response_model=DeckListResponse)
@@ -188,6 +194,7 @@ async def list_decks(
     format_id: uuid.UUID | None = Query(None, description="Filter by format ID"),
     location_id: uuid.UUID | None = Query(None, description="Filter by location/container ID"),
     include_archived: bool = Query(False, description="Include archived decks"),
+    is_visible: bool | None = Query(None, description="Filter by visibility"),
 ) -> DeckListResponse:
     """List all decks for the user.
 
@@ -199,6 +206,7 @@ async def list_decks(
         format_id: Filter by format
         location_id: Filter by location/container
         include_archived: Include archived decks
+        is_visible: Filter by visibility (None = no filter)
 
     Returns:
         List of decks
@@ -216,12 +224,18 @@ async def list_decks(
         format_id=format_id,
         location_id=location_id,
         include_archived=include_archived,
+        is_visible=is_visible,
     )
 
     logger.info(f"Found {len(decks)} decks")
 
+    game_ids = {d.game_id for d in decks}
+    # no_autoflush: get_decks_by_user sets deck.card_count (dirty) pero list_decks
+    # nunca commitea — evita que el autoflush expire updated_at via onupdate.
+    with session.no_autoflush:
+        game_codes = await repo.get_game_codes(game_ids)
     return DeckListResponse(
-        items=[_deck_to_response(d) for d in decks],
+        items=[_deck_to_response(d, game_codes.get(d.game_id)) for d in decks],
         total=len(decks),
     )
 
@@ -263,7 +277,8 @@ async def get_deck(
             detail=f"Deck {deck_id} not found",
         )
 
-    return _deck_to_response(deck)
+    game_code = await repo.get_game_code(deck.game_id)
+    return _deck_to_response(deck, game_code)
 
 
 @router.patch("/{deck_id}", response_model=DeckResponse)
@@ -315,14 +330,19 @@ async def update_deck(
         location_id=provided.get("location_id", ...),
         format_id=provided.get("format_id", ...),
         is_archived=provided.get("is_archived", ...),
+        is_visible=provided.get("is_visible", ...),
         commander_id=provided.get("commander_id", ...),
     )
+
+    if updated_deck is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Deck {deck_id} not found")
 
     await session.commit()
     await session.refresh(updated_deck)
     logger.info(f"Updated deck {deck_id}")
 
-    return _deck_to_response(updated_deck)
+    game_code = await repo.get_game_code(updated_deck.game_id)
+    return _deck_to_response(updated_deck, game_code)
 
 
 @router.delete("/{deck_id}", status_code=status.HTTP_204_NO_CONTENT)

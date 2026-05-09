@@ -322,6 +322,7 @@ async def test_get_stats(db_session: AsyncSession, sample_library: UserLibrary) 
     assert stats["foil_items"] == 1
     assert "color_breakdown" in stats
     assert "type_breakdown" in stats
+    assert "set_breakdown" in stats
 
 
 from .conftest import catalog_required  # noqa: E402
@@ -333,7 +334,7 @@ async def test_get_stats_breakdown(
     db_session: AsyncSession,
     sample_library: UserLibrary,
 ) -> None:
-    """color_breakdown y type_breakdown se calculan cuando catalog está disponible."""
+    """color_breakdown, type_breakdown y set_breakdown se calculan cuando catalog está disponible."""
     from library_service.db.models import LibraryItem
     from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import text as sa_text
@@ -345,6 +346,7 @@ async def test_get_stats_breakdown(
         game_id=game_id,
         canonical_name="Test Creature",
         set_code="tst",
+        set_name="Test Set",
         collector_number="1",
         rarity="common",
         type_line="Creature — Human",
@@ -354,6 +356,7 @@ async def test_get_stats_breakdown(
         game_id=game_id,
         canonical_name="Test Instant",
         set_code="tst",
+        set_name="Test Set",
         collector_number="2",
         rarity="common",
         type_line="Instant",
@@ -378,3 +381,41 @@ async def test_get_stats_breakdown(
     tb = stats["type_breakdown"]
     assert tb.get("Creature", 0) >= 1
     assert tb.get("Instant", 0) >= 1
+
+    sb = stats["set_breakdown"]
+    assert sb.get("Test Set", 0) >= 1
+
+
+@pytest.mark.asyncio
+async def test_collection_timeline(db_session: AsyncSession, sample_library: UserLibrary) -> None:
+    """collection_timeline devuelve entradas mensuales ordenadas con month y cards_added."""
+    import datetime
+
+    repo = LibraryRepository(db_session)
+
+    await repo.upsert_item(
+        library_id=sample_library.id,
+        catalog_item_id=uuid.uuid4(),
+        quantity=3,
+    )
+    await repo.upsert_item(
+        library_id=sample_library.id,
+        catalog_item_id=uuid.uuid4(),
+        quantity=2,
+    )
+    await db_session.commit()
+
+    stats = await repo.get_stats(sample_library.id)
+
+    assert "collection_timeline" in stats
+    timeline = stats["collection_timeline"]
+    assert isinstance(timeline, list)
+    assert len(timeline) >= 1
+
+    entry = timeline[0]
+    assert "month" in entry
+    assert "cards_added" in entry
+    assert isinstance(entry["cards_added"], int)
+    assert entry["cards_added"] >= 5
+    # Formato YYYY-MM
+    datetime.datetime.strptime(entry["month"], "%Y-%m")
