@@ -1,5 +1,6 @@
 """Tests for LibraryRepository."""
 
+import logging
 import uuid
 
 import pytest
@@ -8,6 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from library_service.db.models import LibraryItem, LibraryLocation, UserLibrary
 from mtcg_events.types import CardCondition
 from library_service.db.repository import LibraryRepository
+
+
+async def _insert_tenant(db_session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Insert a tenant row directly (FK requirement for libraries)."""
+    from sqlalchemy import text
+
+    await db_session.execute(text("""
+        INSERT INTO tenant (id, code, name, is_active)
+        VALUES (:tid, :code, :name, true)
+    """), {"tid": str(tenant_id), "code": f"test-{tenant_id.hex[:8]}", "name": "Test Tenant"})
 
 
 @pytest.mark.asyncio
@@ -55,6 +66,54 @@ async def test_get_or_create_library_returns_existing(
     )
 
     assert library1.id == library2.id
+
+
+@pytest.mark.asyncio
+async def test_get_or_create_library_warns_when_user_has_libraries_in_other_tenants(
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """User con biblioteca en tenant A pide en tenant B: se crea y emite WARN de mismatch."""
+    repo = LibraryRepository(db_session)
+    tenant_a = uuid.uuid4()
+    tenant_b = uuid.uuid4()
+    await _insert_tenant(db_session, tenant_a)
+    await _insert_tenant(db_session, tenant_b)
+
+    with caplog.at_level(logging.WARNING):
+        await repo.get_or_create_library(tenant_id=tenant_a, user_id="multi-tenant-user")
+
+    caplog.clear()
+
+    library_b = await repo.get_or_create_library(tenant_id=tenant_b, user_id="multi-tenant-user")
+
+    assert library_b.tenant_id == tenant_b
+    assert library_b.user_id == "multi-tenant-user"
+    mismatch_records = [r for r in caplog.records if "Identity mismatch" in r.getMessage()]
+    assert len(mismatch_records) == 1
+    record = mismatch_records[0]
+    assert record.levelno == logging.WARNING
+    assert record.user_id == "multi-tenant-user"
+    assert record.existing_tenants == [str(tenant_a)]
+    assert record.tenant_id == str(tenant_b)
+
+
+@pytest.mark.asyncio
+async def test_get_or_create_library_no_mismatch_warning_for_user_without_libraries(
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """User sin bibliotecas previas: se crea sin WARN de mismatch."""
+    repo = LibraryRepository(db_session)
+    tenant_id = uuid.uuid4()
+    await _insert_tenant(db_session, tenant_id)
+
+    with caplog.at_level(logging.WARNING):
+        library = await repo.get_or_create_library(tenant_id=tenant_id, user_id="fresh-user")
+
+    assert library.tenant_id == tenant_id
+    assert library.user_id == "fresh-user"
+    assert not [r for r in caplog.records if "Identity mismatch" in r.getMessage()]
 
 
 @pytest.mark.asyncio
