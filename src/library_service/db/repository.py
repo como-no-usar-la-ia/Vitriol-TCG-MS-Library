@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import Float, Integer, and_, cast, delete, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.contextvars import get_contextvars
 
 from library_service.db.models import (
     Deck,
@@ -88,6 +89,19 @@ class LibraryRepository:
         library = result.scalar_one_or_none()
 
         if library is None:
+            existing_tenants = await self._get_other_tenant_ids(user_id, tenant_id)
+            if existing_tenants:
+                logger.warning(
+                    f"Identity mismatch: user {user_id} has libraries in other tenants "
+                    f"{[str(t) for t in existing_tenants]}; creating empty library "
+                    f"in tenant {tenant_id}",
+                    extra={
+                        "user_id": user_id,
+                        "existing_tenants": [str(t) for t in existing_tenants],
+                        "tenant_id": str(tenant_id),
+                        "request_id": get_contextvars().get("request_id"),
+                    },
+                )
             await self._ensure_tenant_exists(tenant_id)
             library = UserLibrary(
                 tenant_id=tenant_id,
@@ -99,6 +113,30 @@ class LibraryRepository:
             logger.info(f"Created new library for {tenant_id}:{user_id}")
 
         return library
+
+    async def _get_other_tenant_ids(
+        self,
+        user_id: str,
+        exclude_tenant_id: uuid.UUID,
+    ) -> list[uuid.UUID]:
+        """List tenants (other than the current one) where the user has a library.
+
+        Args:
+            user_id: User identifier
+            exclude_tenant_id: Current tenant to exclude
+
+        Returns:
+            Tenant UUIDs where the user already has a library
+        """
+        result = await self._session.execute(
+            select(UserLibrary.tenant_id).where(
+                and_(
+                    UserLibrary.user_id == user_id,
+                    UserLibrary.tenant_id != exclude_tenant_id,
+                )
+            )
+        )
+        return list(result.scalars().all())
 
     async def get_library_by_id(self, library_id: uuid.UUID) -> UserLibrary | None:
         """Get library by ID.
