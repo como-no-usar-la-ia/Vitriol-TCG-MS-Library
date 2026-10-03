@@ -77,8 +77,9 @@ async def test_engine(test_settings: Settings):
     # tiene via las migraciones de infra/alembic, "make alembic-upgrade-test").
     # create_all es idempotente (checkfirst): crea solo lo que falta y en el
     # entorno local no cambia nada.
-    from mtcg_common.db.models import Base
     from sqlalchemy import text
+
+    from mtcg_common.db.models import Base
 
     async with engine.begin() as conn:
         # Los defaults de las PKs usan uuid_generate_v4() (extension
@@ -86,6 +87,15 @@ async def test_engine(test_settings: Settings):
         # entornos existentes; el postgres de CI nace sin ella).
         await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
         await conn.run_sync(Base.metadata.create_all)
+        # Defaults de DB que la migracion inicial crea (server_default)
+        # pero el modelo Tenant no expresa: los fixtures insertan tenants
+        # por SQL crudo sin esas columnas y dependen del default.
+        for stmt in (
+            "ALTER TABLE tenant ALTER COLUMN settings SET DEFAULT '{}'::jsonb",
+            "ALTER TABLE tenant ALTER COLUMN created_at SET DEFAULT now()",
+            "ALTER TABLE tenant ALTER COLUMN updated_at SET DEFAULT now()",
+        ):
+            await conn.execute(text(stmt))
 
     yield engine
 
