@@ -73,9 +73,14 @@ async def test_engine(test_settings: Settings):
         poolclass=NullPool,
     )
 
-    # Schema is managed by Alembic migrations, not by tests
-    # The test database (mtcg_test) should be synchronized via: make alembic-upgrade-test
-    # Tests only clean up data, not schema
+    # CI levanta un contenedor postgres fresco sin schema (el local ya lo
+    # tiene via las migraciones de infra/alembic, "make alembic-upgrade-test").
+    # create_all es idempotente (checkfirst): crea solo lo que falta y en el
+    # entorno local no cambia nada.
+    from mtcg_common.db.models import Base
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
 
     yield engine
 
