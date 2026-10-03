@@ -1,8 +1,8 @@
 """Tests for location API endpoints."""
 
-import pytest
 import uuid
 
+import pytest
 from httpx import AsyncClient
 
 
@@ -120,7 +120,9 @@ async def test_list_locations_with_items(http_client: AsyncClient, db_session) -
     data = response.json()
     assert data["total"] >= 1
     # Find our location
-    loc = next((l for l in data["locations"] if l["id"] == location["id"]), None)
+    loc = next(
+        (entry for entry in data["locations"] if entry["id"] == location["id"]), None
+    )
     assert loc is not None
     assert loc["item_count"] >= 0
 
@@ -525,8 +527,9 @@ async def test_get_location_items_pagination(http_client: AsyncClient) -> None:
 async def test_location_tenant_isolation(db_session, ensure_test_tenant) -> None:
     """Una ubicación creada por un tenant no es visible desde otro tenant."""
     from httpx import ASGITransport, AsyncClient
-    from library_service.main import app
+
     from library_service.api.dependencies import get_db_session
+    from library_service.main import app
 
     async def override_get_db_session():
         yield db_session

@@ -6,9 +6,9 @@ import uuid
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library_service.db.models import AuditAction, LibraryItem
+from library_service.db.models import AuditAction
 from library_service.db.repository import LibraryRepository
-from library_service.nats.handlers import CatalogResolvedHandler, CONSUMER_NAME
+from library_service.nats.handlers import CONSUMER_NAME, CatalogResolvedHandler
 
 
 @pytest.mark.asyncio
@@ -77,7 +77,6 @@ async def test_handle_creates_audit_entry(
     sample_catalog_resolved_event: dict,
 ) -> None:
     """Test that handling creates an audit entry."""
-    from library_service.db.models import AuditAction
 
     handler = CatalogResolvedHandler(db_session)
 
@@ -195,7 +194,7 @@ async def test_handle_invalid_event_raises_error(
     """Test that invalid event data raises an error."""
     handler = CatalogResolvedHandler(db_session)
 
-    with pytest.raises(Exception):
+    with pytest.raises(json.JSONDecodeError):
         await handler.handle(b"invalid json data")
 
 
@@ -205,8 +204,9 @@ async def test_handle_creates_library_if_not_exists(
     sample_catalog_resolved_event: dict,
 ) -> None:
     """Test that a new library is created if it doesn't exist."""
-    from library_service.db.models import UserLibrary
     from sqlalchemy import select
+
+    from library_service.db.models import UserLibrary
 
     handler = CatalogResolvedHandler(db_session)
     tenant_id = uuid.UUID(sample_catalog_resolved_event["tenant_id"])

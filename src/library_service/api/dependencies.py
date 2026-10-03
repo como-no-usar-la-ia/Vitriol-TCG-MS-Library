@@ -60,11 +60,11 @@ async def get_tenant_id(
 
     try:
         return uuid.UUID(x_tenant_id)
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid tenant ID: {x_tenant_id}",
-        )
+        ) from exc
 
 
 async def get_user_id(

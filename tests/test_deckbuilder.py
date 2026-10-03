@@ -9,7 +9,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from mtcg_common.db.catalog import CatalogItem
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library_service.db.models import Deck
@@ -21,6 +20,7 @@ from library_service.deckbuilder import (
     SuggestedCard,
     SuggestionCategory,
 )
+from mtcg_common.db.catalog import CatalogItem
 
 # ================================================================================
 # Fixtures

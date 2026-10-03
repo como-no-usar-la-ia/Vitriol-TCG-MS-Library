@@ -6,14 +6,13 @@ Monitors messages that failed after max_deliver retries.
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from nats.js import JetStreamContext
-from nats.js.api import ConsumerConfig, AckPolicy, DeliverPolicy
+from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
 if TYPE_CHECKING:
-    from library_service.config import Settings
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +94,7 @@ class DLQConsumer:
                 # Small pause to prevent tight CPU loop when processing messages
                 if messages:
                     await asyncio.sleep(0.05)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No messages - verify we should still be running
                 if not self._running:
                     break

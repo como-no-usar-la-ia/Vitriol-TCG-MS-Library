@@ -6,8 +6,8 @@ This module contains:
 3. Simple MetricsRegistry for backward compatibility
 """
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 # Re-export Prometheus metrics from mtcg_common

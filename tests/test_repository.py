@@ -6,8 +6,7 @@ import uuid
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from library_service.db.models import LibraryItem, LibraryLocation, UserLibrary
-from mtcg_events.types import CardCondition
+from library_service.db.models import LibraryItem, UserLibrary
 from library_service.db.repository import LibraryRepository
 
 
@@ -394,9 +393,9 @@ async def test_get_stats_breakdown(
     sample_library: UserLibrary,
 ) -> None:
     """color_breakdown, type_breakdown y set_breakdown se calculan cuando catalog está disponible."""
-    from library_service.db.models import LibraryItem
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import text as sa_text
+
+    from mtcg_common.db.catalog import CatalogItem
 
     result = await db_session.execute(sa_text("SELECT id FROM game WHERE code = 'mtg'"))
     game_id = result.scalar_one()

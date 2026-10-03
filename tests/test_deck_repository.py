@@ -133,7 +133,7 @@ class TestDeckRepository:
         """), {"id": str(unique_game_id), "code": f"filter-test-{unique_game_id.hex[:8]}", "name": "Filter Test Game"})
 
         # Create deck for unique game
-        mtg_deck = await repo.create_deck(
+        await repo.create_deck(
             tenant_id=ensure_test_tenant,
             user_id="test-user",
             name="MTG Deck",

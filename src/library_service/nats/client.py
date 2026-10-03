@@ -2,9 +2,8 @@
 
 import logging
 
-from mtcg_nats_common import BaseNatsService
-
 from library_service.config import get_settings
+from mtcg_nats_common import BaseNatsService
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +45,6 @@ class NatsService(BaseNatsService):
 
 # Legacy singleton (deprecated - use NatsServiceManager instead)
 # Import get_nats_service from manager.py for new code
-from library_service.nats.manager import get_nats_service, close_nats_service  # noqa: E402,F401
+from library_service.nats.manager import close_nats_service, get_nats_service  # noqa: E402,F401
 
 __all__ = ["NatsService", "get_nats_service", "close_nats_service"]

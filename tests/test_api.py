@@ -6,7 +6,6 @@ import pytest
 from httpx import AsyncClient
 
 
-
 @pytest.mark.asyncio
 async def test_list_empty_library(http_client: AsyncClient, ensure_test_tenant) -> None:
     """Test listing an empty library."""
@@ -28,8 +27,8 @@ async def test_list_empty_library(http_client: AsyncClient, ensure_test_tenant) 
 @pytest.mark.asyncio
 async def test_list_library_with_items(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test listing library with items."""
-    from library_service.db.models import UserLibrary, LibraryItem
-    from sqlalchemy import text
+
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -112,7 +111,7 @@ async def test_create_item_invalid_quantity(http_client: AsyncClient, ensure_tes
 @pytest.mark.asyncio
 async def test_get_item(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test getting a specific item."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -165,7 +164,7 @@ async def test_get_item_not_found(http_client: AsyncClient, ensure_test_tenant) 
 @pytest.mark.asyncio
 async def test_update_item(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test updating an item."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -204,7 +203,7 @@ async def test_update_item(http_client: AsyncClient, db_session, ensure_test_ten
 @pytest.mark.asyncio
 async def test_delete_item(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test deleting an item."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -248,7 +247,7 @@ async def test_delete_item(http_client: AsyncClient, db_session, ensure_test_ten
 @pytest.mark.asyncio
 async def test_get_library_stats(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test getting library statistics."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -293,9 +292,9 @@ async def test_get_library_stats(http_client: AsyncClient, db_session, ensure_te
 @pytest.mark.asyncio
 async def test_search_items(http_client: AsyncClient, db_session, ensure_test_tenant, test_game) -> None:
     """Test searching items by name."""
-    from library_service.db.models import UserLibrary, LibraryItem
+
+    from library_service.db.models import LibraryItem, UserLibrary
     from mtcg_common.db.catalog import CatalogItem
-    from sqlalchemy import text
 
     # Create library using test tenant
     library = UserLibrary(
@@ -354,7 +353,7 @@ async def test_search_items(http_client: AsyncClient, db_session, ensure_test_te
 @pytest.mark.asyncio
 async def test_search_items_by_translated_name(http_client: AsyncClient, db_session, ensure_test_tenant, test_game) -> None:
     """Test searching items by any printed_name_* (translated names in all languages)."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
     from mtcg_common.db.catalog import CatalogItem
 
     library = UserLibrary(
@@ -425,7 +424,7 @@ async def test_search_items_by_translated_name(http_client: AsyncClient, db_sess
 @pytest.mark.asyncio
 async def test_filter_by_foil(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test filtering items by foil status."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -481,7 +480,7 @@ async def test_health_check(http_client: AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_pagination(http_client: AsyncClient, db_session, ensure_test_tenant) -> None:
     """Test pagination of library items."""
-    from library_service.db.models import UserLibrary, LibraryItem
+    from library_service.db.models import LibraryItem, UserLibrary
 
     # Create library using test tenant
     library = UserLibrary(
@@ -493,7 +492,7 @@ async def test_pagination(http_client: AsyncClient, db_session, ensure_test_tena
 
     # Create many items without obsolete fields
     items = []
-    for i in range(15):
+    for _ in range(15):
         item = LibraryItem(
             library_id=library.id,
             catalog_item_id=uuid.uuid4(),
@@ -584,8 +583,9 @@ async def test_batch_add_items_respects_deck_id(
     http_client: AsyncClient, db_session, test_game
 ) -> None:
     """batch_add_items asigna deck_id al item creado."""
-    from library_service.db.models import LibraryItem
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryItem
 
     # Crear deck vía API (usa el mismo tenant/user del http_client)
     deck_resp = await http_client.post(
@@ -629,8 +629,9 @@ async def test_batch_add_items_respects_is_sideboard(
     http_client: AsyncClient, db_session, test_game
 ) -> None:
     """batch_add_items asigna is_sideboard correctamente."""
-    from library_service.db.models import LibraryItem
     from sqlalchemy import select
+
+    from library_service.db.models import LibraryItem
 
     deck_resp = await http_client.post(
         "/decks",
@@ -686,8 +687,9 @@ async def test_library_items_tenant_isolation(
 ) -> None:
     """Items de un tenant no son visibles desde otro tenant."""
     from httpx import ASGITransport
-    from library_service.main import app
+
     from library_service.api.dependencies import get_db_session
+    from library_service.main import app
 
     async def override_get_db_session():
         yield db_session

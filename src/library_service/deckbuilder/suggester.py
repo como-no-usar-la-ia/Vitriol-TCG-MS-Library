@@ -8,7 +8,6 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from mtcg_common.db.catalog import CatalogItem, GameFormat
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +15,7 @@ from library_service.db.models import Deck, DeckCard, UserLibrary
 from library_service.db.repository import LibraryRepository
 from library_service.services.rules_client import RulesServiceClient
 from library_service.services.vector_client import VectorServiceClient, VectorServiceError
+from mtcg_common.db.catalog import CatalogItem, GameFormat
 
 logger = logging.getLogger(__name__)
 
@@ -386,7 +386,7 @@ class DeckSuggester:
             key=lambda row: row[0].quantity,
             reverse=True,
         )
-        for deck_card, catalog in sorted_items:
+        for _, catalog in sorted_items:
             if len(archetype_texts) >= 3:
                 break
             if "Land" in (catalog.type_line or ""):

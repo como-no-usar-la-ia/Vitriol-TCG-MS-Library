@@ -6,15 +6,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mtcg_events.types import CardCondition
-
 from library_service.db.models import LibraryItem
 from library_service.db.repository import LibraryRepository
-from mtcg_events.events.library import (
-    LibraryItemAddedEvent,
-    LibraryItemRemovedEvent,
-    LibraryItemUpdatedEvent,
-)
+from mtcg_events.types import CardCondition
 
 logger = logging.getLogger(__name__)
 

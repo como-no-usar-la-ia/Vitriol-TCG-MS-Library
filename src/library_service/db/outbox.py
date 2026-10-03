@@ -5,15 +5,16 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from mtcg_events.envelope import EventEnvelope
-from mtcg_nats_common import (
-    BaseOutboxRepository,
-    ProcessedEventRepository as BaseProcessedEventRepository,
-)
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library_service.config import get_settings
+from mtcg_nats_common import (
+    BaseOutboxRepository,
+)
+from mtcg_nats_common import (
+    ProcessedEventRepository as BaseProcessedEventRepository,
+)
 
 logger = logging.getLogger(__name__)
 

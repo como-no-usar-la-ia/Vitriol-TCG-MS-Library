@@ -6,7 +6,6 @@ library management workflows.
 
 import json
 import uuid
-from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -29,8 +28,9 @@ async def _ensure_catalog_item_for_event(
     The handler generates catalog_item_id using uuid5(NAMESPACE_DNS, catalog_card_id),
     so we need to create the item with that exact ID.
     """
-    from mtcg_common.db.catalog import CatalogItem, Game
     import hashlib
+
+    from mtcg_common.db.catalog import CatalogItem, Game
 
     # Generate the same ID the handler will use
     catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, catalog_card_id)
@@ -237,7 +237,7 @@ async def test_library_locations_workflow(
     # List locations
     locations = await repo.get_locations(library_id=library.id)
     assert len(locations) >= 1
-    assert any(l.id == location.id for l in locations)
+    assert any(loc.id == location.id for loc in locations)
 
     # Update location
     updated = await repo.update_location(
@@ -289,7 +289,7 @@ async def test_library_locations_workflow(
     assert stats["total_cards"] >= 2
 
     # Update item - move to no location
-    updated_item = await repo.update_item(
+    await repo.update_item(
         item_id=item.id,
         location_id=None,
     )
@@ -307,7 +307,7 @@ async def test_library_locations_workflow(
 
     # Verify deletion
     locations = await repo.get_locations(library_id=library.id)
-    assert not any(l.id == location.id for l in locations)
+    assert not any(loc.id == location.id for loc in locations)
 
 
 @pytest.mark.asyncio
@@ -631,7 +631,8 @@ async def test_library_data_isolation_by_tenant(
 
     # Cleanup both tenants
     from sqlalchemy import delete
-    from library_service.db.models import UserLibrary, LibraryItem
+
+    from library_service.db.models import LibraryItem, UserLibrary
 
     await integration_db_session.execute(
         delete(LibraryItem).where(LibraryItem.library_id == library1.id)

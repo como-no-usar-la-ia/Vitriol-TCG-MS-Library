@@ -5,20 +5,19 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from mtcg_events.envelope import EventEnvelope
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from library_service.config import get_settings
+from library_service.db.models import card_condition_to_string
+from library_service.db.outbox import OutboxRepository
+from library_service.db.processed import ProcessedEventRepository
+from library_service.db.repository import LibraryRepository
 from mtcg_events.events.catalog import CatalogResolvedEvent
 from mtcg_events.events.library import (
     LibraryItemAddedEvent,
     LibraryItemUpdatedEvent,
 )
 from mtcg_events.types import CardCondition
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from library_service.config import get_settings
-from library_service.db.models import AuditAction, card_condition_to_string
-from library_service.db.outbox import OutboxRepository
-from library_service.db.processed import ProcessedEventRepository
-from library_service.db.repository import LibraryRepository
 
 logger = logging.getLogger(__name__)
 

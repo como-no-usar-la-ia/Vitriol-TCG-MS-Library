@@ -1,6 +1,7 @@
 """Tests for observability features (metrics, rate limiting, health)."""
 
-import uuid
+
+from datetime import UTC
 
 import pytest
 from httpx import AsyncClient
@@ -37,8 +38,9 @@ async def test_metrics_endpoint(http_client: AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_metrics_consumer_endpoint(http_client: AsyncClient) -> None:
     """Test that consumer metrics registry works."""
-    from library_service.api.metrics import MetricsRegistry, ConsumerMetrics
-    from datetime import datetime, timezone
+    from datetime import datetime
+
+    from library_service.api.metrics import ConsumerMetrics, MetricsRegistry
 
     # Get the registry and add sample consumer metrics
     registry = MetricsRegistry.get_instance()
@@ -50,7 +52,7 @@ async def test_metrics_consumer_endpoint(http_client: AsyncClient) -> None:
         subject="evt.catalog.resolved.v1",
         messages_processed=100,
         messages_failed=2,
-        last_processed_at=datetime.now(timezone.utc),
+        last_processed_at=datetime.now(UTC),
         oldest_message_age_seconds=5.5,
         is_running=True,
     )

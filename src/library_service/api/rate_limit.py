@@ -1,9 +1,7 @@
 """Rate limiting middleware for Library Service."""
 
-import time
-from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, Request, Response
@@ -29,7 +27,7 @@ class RateLimitState:
 
     def is_expired(self, window_duration: timedelta) -> bool:
         """Check if the rate limit window has expired."""
-        return datetime.now(timezone.utc) - self.window_start > window_duration
+        return datetime.now(UTC) - self.window_start > window_duration
 
 
 class RateLimiter:
@@ -52,13 +50,6 @@ class RateLimiter:
             cls._instance = cls()
         return cls._instance
 
-    @classmethod
-    def get_instance(cls) -> "RateLimiter":
-        """Get singleton instance."""
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
-
     def check_rate_limit(
         self,
         tenant_id: str,
@@ -70,7 +61,7 @@ class RateLimiter:
             Tuple of (allowed, rate_limit_info)
         """
         config = config or self._config.get(tenant_id) or self._config["default"]
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         # Get or create state
         state = self._states.get(tenant_id)

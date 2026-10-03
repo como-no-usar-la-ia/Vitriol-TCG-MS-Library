@@ -2,15 +2,15 @@
 
 import asyncio
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime
 
 from nats.js import JetStreamContext
-from nats.js.api import ConsumerConfig, AckPolicy, DeliverPolicy
+from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
 from library_service.api.metrics import ConsumerMetrics, get_metrics_registry
 from library_service.config import get_settings
 from library_service.database import get_session_factory
-from library_service.nats.handlers import CatalogResolvedHandler, CONSUMER_NAME
+from library_service.nats.handlers import CONSUMER_NAME, CatalogResolvedHandler
 from mtcg_common.metrics import NATSMessageTracker
 
 logger = logging.getLogger(__name__)
@@ -98,7 +98,7 @@ class CatalogResolvedConsumer:
                 else:
                     # Also pause briefly when we processed messages to avoid tight loop
                     await asyncio.sleep(0.05)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No messages - verify we should still be running
                 if not self._running:
                     break
@@ -146,7 +146,7 @@ class CatalogResolvedConsumer:
                     await msg.ack()
                     tracker.success()
                     self._messages_processed += 1
-                    self._last_processed_at = datetime.now(timezone.utc)
+                    self._last_processed_at = datetime.now(UTC)
                     logger.debug("Message processed and acknowledged")
                 except Exception as e:
                     self._messages_failed += 1
@@ -169,12 +169,12 @@ class CatalogResolvedConsumer:
             metadata = msg.metadata
             if metadata and "timestamp" in metadata:
                 # NATS timestamp is in nanoseconds since Unix epoch
-                return datetime.fromtimestamp(float(metadata["timestamp"]) / 1e9, tz=timezone.utc)
+                return datetime.fromtimestamp(float(metadata["timestamp"]) / 1e9, tz=UTC)
             elif metadata and "published" in metadata:
                 return datetime.fromisoformat(metadata["published"].replace("Z", "+00:00"))
         except Exception:
             pass
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
     async def _update_metrics_periodically(self) -> None:
         """Periodically update metrics registry with consumer stats."""
@@ -188,7 +188,7 @@ class CatalogResolvedConsumer:
                 # Calculate lag
                 lag_seconds = 0.0
                 if self._oldest_message_timestamp:
-                    lag_seconds = (datetime.now(timezone.utc) - self._oldest_message_timestamp).total_seconds()
+                    lag_seconds = (datetime.now(UTC) - self._oldest_message_timestamp).total_seconds()
 
                 # Create metrics object
                 metrics = ConsumerMetrics(
@@ -217,7 +217,7 @@ class CatalogResolvedConsumer:
         """
         lag_seconds = 0.0
         if self._oldest_message_timestamp:
-            lag_seconds = (datetime.now(timezone.utc) - self._oldest_message_timestamp).total_seconds()
+            lag_seconds = (datetime.now(UTC) - self._oldest_message_timestamp).total_seconds()
 
         return ConsumerMetrics(
             stream_name=STREAM,
