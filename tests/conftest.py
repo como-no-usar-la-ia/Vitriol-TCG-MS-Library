@@ -77,8 +77,9 @@ async def test_engine(test_settings: Settings):
     # tiene via las migraciones de infra/alembic, "make alembic-upgrade-test").
     # create_all es idempotente (checkfirst): crea solo lo que falta y en el
     # entorno local no cambia nada.
-    from mtcg_common.db.models import Base
     from sqlalchemy import text
+
+    from mtcg_common.db.models import Base
 
     async with engine.begin() as conn:
         # Los defaults de las PKs usan uuid_generate_v4() (extension
