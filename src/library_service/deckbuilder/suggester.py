@@ -4,7 +4,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
@@ -20,7 +20,7 @@ from mtcg_common.db.catalog import CatalogItem, GameFormat
 logger = logging.getLogger(__name__)
 
 
-class SuggestionCategory(str, Enum):
+class SuggestionCategory(StrEnum):
     """Categories for card suggestions."""
     STAPLE = "staple"
     MANA_FIXING = "mana_fixing"
