@@ -473,6 +473,7 @@ async def test_library_location_tracking_via_events(
 @pytest.mark.asyncio
 async def test_library_consumer_handles_malformed_events(
     integration_db_session,
+    integration_engine,
     integration_tenant_id: uuid.UUID,
     integration_user_id: str,
     integration_cleanup_library_data,
@@ -559,16 +560,18 @@ async def test_library_consumer_handles_malformed_events(
     mock_subscription.unsubscribe = AsyncMock()
     mock_js.pull_subscribe = AsyncMock(return_value=mock_subscription)
 
-    # El consumer resuelve la DB via la session factory global
-    # (settings.database_url): en CI localhost:5432 no existe, hay que
-    # apuntarla a la DB de test antes de arrancar el consumer.
-    import os
+    # El consumer resuelve la DB via la session factory global importada
+    # en su modulo (settings.database_url -> localhost, que en CI no
+    # existe). Inyecto un factory sobre el engine de integration, igual
+    # que hace el test del relay en este archivo.
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from library_service.config import get_settings
+    import library_service.nats.consumer as consumer_module
 
-    get_settings().database_url = os.environ.get(
-        "TEST_DATABASE_URL",
-        "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test",
+    consumer_module.get_session_factory = lambda: async_sessionmaker(
+        bind=integration_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
     )
 
     # Create consumer
