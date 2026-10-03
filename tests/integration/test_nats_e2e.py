@@ -565,8 +565,12 @@ async def test_library_consumer_handles_malformed_events(
     # Start consumer
     consumer_task = asyncio.create_task(consumer.start())
 
-    # Wait for processing
-    await asyncio.sleep(0.5)
+    # Wait for processing: poll en vez de sleep fijo — en CI (venv frio,
+    # postgres sin calentar) 0.5s no alcanzaba para procesar los 2 mensajes
+    for _ in range(50):
+        if mock_msg_valid.ack.await_count >= 1:
+            break
+        await asyncio.sleep(0.1)
 
     # Stop consumer
     await consumer.stop()
