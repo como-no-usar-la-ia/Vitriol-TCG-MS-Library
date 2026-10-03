@@ -559,6 +559,18 @@ async def test_library_consumer_handles_malformed_events(
     mock_subscription.unsubscribe = AsyncMock()
     mock_js.pull_subscribe = AsyncMock(return_value=mock_subscription)
 
+    # El consumer resuelve la DB via la session factory global
+    # (settings.database_url): en CI localhost:5432 no existe, hay que
+    # apuntarla a la DB de test antes de arrancar el consumer.
+    import os
+
+    from library_service.config import get_settings
+
+    get_settings().database_url = os.environ.get(
+        "TEST_DATABASE_URL",
+        "postgresql+asyncpg://__REDACTADO_URL_CON_CREDENCIAL_DE_MICROSERVICES_SEAR__@localhost:5432/mtcg_test",
+    )
+
     # Create consumer
     consumer = CatalogResolvedConsumer(mock_js)
 
