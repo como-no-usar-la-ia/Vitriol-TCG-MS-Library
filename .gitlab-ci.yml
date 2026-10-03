@@ -4,9 +4,23 @@ variables:
   SERVICE_PORT_DEV: "18002"
   SERVICE_HEALTH_PATH: /health
   PYTHON_VERSION: "3.11"
-  PACKAGES: "mtcg-common events mtcg-nats-common"
+  # mtcg-common-tests: helpers de JetStream usados por
+  # tests/integration/test_nats_real.py; sin él la colección de pytest
+  # muere en CI con ModuleNotFoundError
+  PACKAGES: "mtcg-common events mtcg-nats-common mtcg-common-tests"
 
 include:
   - project: '$CI_PROJECT_NAMESPACE/ci-templates'
     file: '/templates/microservice.yml'
     ref: master
+
+# VIT-70 (task 5): deploy:prod deshabilitado hasta el cutover de VIT-64 fase 3.
+# El gate global DEPLOY_PROD_ENABLED todavía no está mergeado en ci-templates
+# y el template dispara deploy:prod on_success en cada push a master
+# (evidencia 03-oct: bff #82 recreó el contenedor prod de bff y lo dejó caído
+# por conflicto de puertos). Este override local anula las rules del template:
+# el job no se crea. Quitar en el cutover, o cuando exista y se active el
+# gate global.
+deploy:prod:
+  rules:
+    - when: never
