@@ -78,8 +78,13 @@ async def test_engine(test_settings: Settings):
     # create_all es idempotente (checkfirst): crea solo lo que falta y en el
     # entorno local no cambia nada.
     from mtcg_common.db.models import Base
+    from sqlalchemy import text
 
     async with engine.begin() as conn:
+        # Los defaults de las PKs usan uuid_generate_v4() (extension
+        # uuid-ossp, la crea la migracion inicial de infra/alembic en los
+        # entornos existentes; el postgres de CI nace sin ella).
+        await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
         await conn.run_sync(Base.metadata.create_all)
 
     yield engine
