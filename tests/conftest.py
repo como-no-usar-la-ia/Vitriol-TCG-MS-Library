@@ -87,12 +87,15 @@ async def test_engine(test_settings: Settings):
         # entornos existentes; el postgres de CI nace sin ella).
         await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"'))
         await conn.run_sync(Base.metadata.create_all)
-        # Tenant.settings es NOT NULL con default en la migracion inicial
-        # ('{}'::jsonb) pero el modelo solo declara default ORM; los
-        # fixtures insertan tenants por SQL crudo y dependen del default.
-        await conn.execute(text(
-            "ALTER TABLE tenant ALTER COLUMN settings SET DEFAULT '{}'::jsonb"
-        ))
+        # Defaults de DB que la migracion inicial crea (server_default)
+        # pero el modelo Tenant no expresa: los fixtures insertan tenants
+        # por SQL crudo sin esas columnas y dependen del default.
+        for stmt in (
+            "ALTER TABLE tenant ALTER COLUMN settings SET DEFAULT '{}'::jsonb",
+            "ALTER TABLE tenant ALTER COLUMN created_at SET DEFAULT now()",
+            "ALTER TABLE tenant ALTER COLUMN updated_at SET DEFAULT now()",
+        ):
+            await conn.execute(text(stmt))
 
     yield engine
 
