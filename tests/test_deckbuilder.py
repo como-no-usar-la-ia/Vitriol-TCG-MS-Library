@@ -1012,8 +1012,9 @@ class TestSuggestionCategory:
 
     def test_category_is_string_enum(self) -> None:
         """Test that category can be used as string."""
-        assert str(SuggestionCategory.STAPLE) == "SuggestionCategory.STAPLE"
+        assert str(SuggestionCategory.STAPLE) == "staple"
         assert SuggestionCategory.STAPLE == "staple"  # str enum comparison
+        assert isinstance(SuggestionCategory.STAPLE, str)
 
 
 class TestSuggestedCard:
