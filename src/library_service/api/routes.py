@@ -5,7 +5,6 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from mtcg_events.types import CardCondition
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
@@ -27,6 +26,7 @@ from library_service.db.models import (
     card_condition_to_string,
 )
 from library_service.db.repository import LibraryRepository
+from mtcg_events.types import CardCondition
 
 logger = logging.getLogger(__name__)
 
@@ -182,10 +182,10 @@ async def list_library(
     )
 
     # Fetch card names from catalog_item in bulk
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import select
 
     from library_service.db.models import LibraryLocation
+    from mtcg_common.db.catalog import CatalogItem
 
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}
@@ -281,10 +281,10 @@ async def get_items_by_canonical_names(
     results the user actually owns. Returns all printings grouped
     by canonical_name.
     """
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import select
 
     from library_service.db.models import LibraryItem, LibraryLocation
+    from mtcg_common.db.catalog import CatalogItem
 
     # Get or create library to get library_id
     repo = LibraryRepository(session)
@@ -511,10 +511,10 @@ async def create_item(
     logger.info(f"Created item {item.id} via API: {request.catalog_card_id}")
 
     # Fetch card name from catalog_item and location name
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import select
 
     from library_service.db.models import LibraryLocation
+    from mtcg_common.db.catalog import CatalogItem
 
     card_stmt = select(
         CatalogItem.canonical_name,
@@ -598,10 +598,10 @@ async def get_item(
         )
 
     # Fetch card name from catalog_item and location name
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import select
 
     from library_service.db.models import LibraryLocation
+    from mtcg_common.db.catalog import CatalogItem
 
     card_stmt = select(
         CatalogItem.canonical_name,
@@ -718,10 +718,10 @@ async def update_item(
 
     if not delta:
         # No changes - return current item
-        from mtcg_common.db.catalog import CatalogItem
         from sqlalchemy import select
 
         from library_service.db.models import Deck, LibraryLocation
+        from mtcg_common.db.catalog import CatalogItem
 
         card_stmt = select(
             CatalogItem.canonical_name,
@@ -806,10 +806,10 @@ async def update_item(
     logger.info(f"Updated item {item.id} via API: {delta}")
 
     # Fetch card name from catalog_item and location name
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import select
 
     from library_service.db.models import LibraryLocation
+    from mtcg_common.db.catalog import CatalogItem
 
     card_stmt = select(
         CatalogItem.canonical_name,
@@ -1052,12 +1052,12 @@ async def create_location(
         )
         await session.commit()
         await session.refresh(location)
-    except IntegrityError:
+    except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Location with name '{data.name}' already exists in this library",
-        )
+        ) from exc
 
     return LocationResponse(
         id=location.id,
@@ -1180,7 +1180,7 @@ async def delete_location(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
-        )
+        ) from e
 
 
 @router.get("/locations/{location_id}/items", response_model=LibraryListResponse)
@@ -1243,10 +1243,10 @@ async def get_location_items(
     )
 
     # Fetch card names from catalog_item in bulk
-    from mtcg_common.db.catalog import CatalogItem
     from sqlalchemy import select
 
     from library_service.db.models import LibraryLocation
+    from mtcg_common.db.catalog import CatalogItem
 
     # Collect all catalog_item_ids
     catalog_ids = {item.catalog_item_id for item in items}

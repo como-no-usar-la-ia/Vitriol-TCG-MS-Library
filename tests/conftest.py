@@ -6,20 +6,17 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient, ASGITransport
-from sqlalchemy.pool import NullPool
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
-from library_service.config import Settings, get_settings
+from library_service.config import Settings
+from library_service.db.models import UserLibrary
 from library_service.main import app
-from library_service.db.models import Base, UserLibrary
-from library_service.db.repository import LibraryRepository
-from library_service.database import get_session_factory
-from library_service.main import lifespan
 
 
 # Helper function to check if catalog is available
@@ -103,15 +100,16 @@ async def db_session(
         # Clean up all data after each test
         await session.rollback()
         # Delete all data from tables in correct order (respecting FKs)
+        from sqlalchemy import text
+
         from library_service.db.models import (
-            LibraryItemAudit,
             LibraryItem,
+            LibraryItemAudit,
             LibraryLocation,
-            UserLibrary,
             OutboxEvent,
             ProcessedEvent,
+            UserLibrary,
         )
-        from sqlalchemy import text
 
         # Clean up test data in correct FK order
         # Don't delete from game/tenant - they have seed data with FK refs from game_format
@@ -130,6 +128,7 @@ async def db_session(
 async def sample_library(db_session: AsyncSession) -> UserLibrary:
     """Create sample library for tests."""
     import uuid
+
     from sqlalchemy import text
 
     # Create a tenant first (required by FK)

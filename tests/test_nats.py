@@ -48,7 +48,7 @@ async def test_consumer_stops_respectfully() -> None:
     # Create mock subscription
     mock_sub = Mock()
     # Make fetch timeout immediately to allow clean shutdown
-    mock_sub.fetch = AsyncMock(side_effect=asyncio.TimeoutError())
+    mock_sub.fetch = AsyncMock(side_effect=TimeoutError())
     mock_sub.unsubscribe = AsyncMock()
 
     with patch.object(
@@ -79,11 +79,12 @@ async def test_consumer_stops_respectfully() -> None:
 @pytest.mark.asyncio
 async def test_outbox_relay_publishes_events(db_session) -> None:
     """Test that outbox relay publishes pending events."""
-    from library_service.db.outbox import OutboxRepository
-    from library_service.db.models import OutboxEvent
-    from mtcg_events.envelope import EventEnvelope
-    from datetime import UTC, datetime
     import uuid
+    from datetime import UTC, datetime
+
+    from library_service.db.models import OutboxEvent
+    from library_service.db.outbox import OutboxRepository
+    from mtcg_events.envelope import EventEnvelope
 
     # Create event in outbox
     event_id = uuid.uuid4()
@@ -216,8 +217,8 @@ async def test_outbox_relay_respects_running_flag() -> None:
 @pytest.mark.asyncio
 async def test_nats_client_generates_unique_id() -> None:
     """Test that NATS client ID is generated when not provided."""
-    from library_service.nats.client import NatsService
     from library_service.config import Settings
+    from library_service.nats.client import NatsService
 
     # Test with nats_client_id not set (should generate)
     settings = Settings(nats_client_id=None)
@@ -262,7 +263,7 @@ async def test_dlq_consumer_stops_respectfully() -> None:
 
     # Create mock subscription that times out immediately
     mock_sub = Mock()
-    mock_sub.fetch = AsyncMock(side_effect=asyncio.TimeoutError())
+    mock_sub.fetch = AsyncMock(side_effect=TimeoutError())
     mock_sub.unsubscribe = AsyncMock()
 
     consumer = DLQConsumer(mock_js, lambda: None)
@@ -285,8 +286,9 @@ async def test_dlq_consumer_stops_respectfully() -> None:
 @pytest.mark.asyncio
 async def test_processed_repository_idempotency(db_session) -> None:
     """Test ProcessedEventRepository idempotency."""
-    from library_service.db.processed import ProcessedEventRepository
     import uuid
+
+    from library_service.db.processed import ProcessedEventRepository
 
     repo = ProcessedEventRepository(db_session)
 
@@ -313,11 +315,12 @@ async def test_processed_repository_idempotency(db_session) -> None:
 @pytest.mark.asyncio
 async def test_outbox_repository_increment_retry(db_session) -> None:
     """Test OutboxRepository increment retry."""
-    from library_service.db.outbox import OutboxRepository
-    from library_service.db.models import OutboxEvent
-    from mtcg_events.envelope import EventEnvelope
-    from datetime import UTC, datetime
     import uuid
+    from datetime import UTC, datetime
+
+    from library_service.db.models import OutboxEvent
+    from library_service.db.outbox import OutboxRepository
+    from mtcg_events.envelope import EventEnvelope
 
     # Create event
     event = EventEnvelope(

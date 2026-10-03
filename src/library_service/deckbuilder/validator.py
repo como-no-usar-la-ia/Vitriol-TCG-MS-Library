@@ -8,12 +8,12 @@ import logging
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from mtcg_common.db.catalog import CatalogItem, Game, GameFormat
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from library_service.db.models import Deck, DeckCard
 from library_service.services.rules_client import RulesServiceClient, RulesServiceError
+from mtcg_common.db.catalog import CatalogItem, Game, GameFormat
 
 logger = logging.getLogger(__name__)
 

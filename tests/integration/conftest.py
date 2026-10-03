@@ -14,9 +14,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from library_service.db.models import Base
-
-
 # Integration test database URL
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -50,8 +47,6 @@ async def cleanup_global_engine():
 async def integration_engine():
     """Create database engine for integration tests."""
     # Use postgresql+asyncpg driver and pool to avoid psycopg2 conflict
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.dialects.postgresql import asyncpg
 
     # Use postgresql+asyncpg in TEST_DATABASE_URL
     db_url = TEST_DATABASE_URL.replace(
@@ -60,7 +55,6 @@ async def integration_engine():
     )
 
     # Use NullPool to avoid connection issues between tests
-    from sqlalchemy.pool import NullPool
     engine = create_async_engine(
         db_url,
         echo=False,

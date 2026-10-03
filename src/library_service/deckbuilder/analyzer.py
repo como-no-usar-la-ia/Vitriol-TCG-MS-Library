@@ -4,7 +4,6 @@ import logging
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from mtcg_common.db.catalog import CatalogItem
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +11,7 @@ from library_service.db.models import Deck, DeckCard
 from library_service.deckbuilder.stats import (
     calculate_type_counts,
 )
+from mtcg_common.db.catalog import CatalogItem
 
 logger = logging.getLogger(__name__)
 

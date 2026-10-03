@@ -4,9 +4,6 @@ import datetime
 import uuid
 from enum import IntEnum
 
-# Import shared models from mtcg_common
-# OutboxEvent y ProcessedEvent se re-exportan desde este módulo via __init__.py
-from mtcg_common.db.models import Base, OutboxEvent, ProcessedEvent, Tenant  # noqa: F401
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -25,6 +22,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
+
+# Import shared models from mtcg_common
+# OutboxEvent y ProcessedEvent se re-exportan desde este módulo via __init__.py
+from mtcg_common.db.models import Base, OutboxEvent, ProcessedEvent, Tenant  # noqa: F401
 
 
 class CardCondition(IntEnum):

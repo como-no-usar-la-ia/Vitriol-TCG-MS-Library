@@ -13,26 +13,23 @@ Run with:
     pytest tests/integration/test_nats_real.py -v
 """
 
-import asyncio
 import json
 import os
 import uuid
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from nats.aio.client import Client as NATSClient
-from nats.js import JetStreamContext
-from sqlalchemy import text
-
-from library_service.nats.handlers import CatalogResolvedHandler
-from library_service.db.outbox import OutboxRepository
-
 from mtcg_common_tests import (
     get_stream_message_count,
     purge_stream,
 )
+from nats.aio.client import Client as NATSClient
+from nats.js import JetStreamContext
+from sqlalchemy import text
+
+from library_service.db.outbox import OutboxRepository
+from library_service.nats.handlers import CatalogResolvedHandler
 
 # Mark all tests in this module as integration tests
 pytestmark = pytest.mark.integration

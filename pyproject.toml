@@ -78,8 +78,24 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "N", "UP", "ASYNC", "S"]
-ignore = ["E501"]
+# Ruleset alineado con bff (VIT-63): pragmático, sin S/bandit ni N/ASYNC
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by formatter)
+    "B008",  # do not perform function calls in argument defaults (FastAPI Depends)
+    "C901",  # too complex
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["library_service", "mtcg_common", "mtcg_events", "mtcg_nats_common"]
 
 [tool.mypy]
 python_version = "3.11"

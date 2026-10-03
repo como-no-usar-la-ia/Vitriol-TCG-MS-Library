@@ -33,8 +33,9 @@ async def _ensure_catalog_item_for_event(
     The handler generates catalog_item_id using uuid5(NAMESPACE_DNS, catalog_card_id),
     so we need to create the item with that exact ID.
     """
-    from mtcg_common.db.catalog import CatalogItem, Game
     import hashlib
+
+    from mtcg_common.db.catalog import CatalogItem, Game
 
     # Generate the same ID the handler will use
     catalog_item_id = uuid.uuid5(uuid.NAMESPACE_DNS, catalog_card_id)
@@ -91,8 +92,9 @@ async def _create_test_catalog_item(
 
     Returns the catalog_item_id.
     """
-    from mtcg_common.db.catalog import CatalogItem, Game
     import hashlib
+
+    from mtcg_common.db.catalog import CatalogItem, Game
 
     # Get or create MTG game
     result = await session.execute(
@@ -192,14 +194,13 @@ async def test_library_event_publishing_to_nats(
     """Test that library events are correctly published to NATS via outbox."""
 
     # First, create a library and item (which triggers event creation)
-    from library_service.db.repository import LibraryRepository
     from library_service.db.outbox import OutboxRepository
-    from mtcg_events.envelope import EventEnvelope
+    from library_service.db.repository import LibraryRepository
 
     repo = LibraryRepository(integration_db_session)
 
     # Get library
-    library = await repo.get_or_create_library(
+    await repo.get_or_create_library(
         tenant_id=integration_tenant_id,
         user_id=integration_user_id,
     )
@@ -311,8 +312,6 @@ async def test_library_consumer_idempotency(
 
     from library_service.db.repository import LibraryRepository
 
-    event_id = sample_catalog_resolved_event_data["event_id"]
-
     # Create catalog item for the event's card
     card_data = sample_catalog_resolved_event_data["payload"]["card"]
     await _ensure_catalog_item_for_event(
@@ -385,6 +384,7 @@ async def test_library_outbox_retry_on_failure(
 
     # Get the outbox event
     from sqlalchemy import select
+
     from library_service.db.models import OutboxEvent
 
     result = await integration_db_session.execute(
@@ -553,14 +553,13 @@ async def test_library_consumer_handles_malformed_events(
             msg = messages[message_index[0]]
             message_index[0] += 1
             return [msg]
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     mock_subscription.fetch = AsyncMock(side_effect=fetch_messages)
     mock_subscription.unsubscribe = AsyncMock()
     mock_js.pull_subscribe = AsyncMock(return_value=mock_subscription)
 
-    # Create handler and consumer
-    handler = CatalogResolvedHandler(integration_db_session)
+    # Create consumer
     consumer = CatalogResolvedConsumer(mock_js)
 
     # Start consumer
@@ -575,7 +574,7 @@ async def test_library_consumer_handles_malformed_events(
     # Wait for shutdown
     try:
         await asyncio.wait_for(consumer_task, timeout=2.0)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         consumer_task.cancel()
         try:
             await consumer_task

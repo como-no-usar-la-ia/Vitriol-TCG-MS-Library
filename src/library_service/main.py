@@ -4,24 +4,22 @@ import asyncio
 import signal
 import sys
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import click
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from library_service.api.deck_routes import router as deck_router
 from library_service.api.metrics import PrometheusASGIMiddleware, metrics_endpoint
 from library_service.api.rate_limit import RateLimitMiddleware
 from library_service.api.routes import router
-from library_service.api.deck_routes import router as deck_router
 from library_service.config import get_settings
 from library_service.database import close_db, get_session_factory, wait_for_db
 from library_service.nats import (
-    CatalogResolvedConsumer,
     DLQConsumer,
     NatsServiceManager,
-    OutboxRelay,
 )
 
 settings = get_settings()
@@ -102,7 +100,7 @@ async def health_check():
         "status": "healthy",
         "service": "library-service",
         "version": "0.1.0",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
 
@@ -178,7 +176,7 @@ def consumer(max_reconnect: int | None) -> None:
 
     async def run_consumer() -> None:
         """Run consumer with shutdown handling."""
-        from library_service.nats.client import get_nats_service, close_nats_service
+        from library_service.nats.client import close_nats_service, get_nats_service
         from library_service.nats.consumer import CatalogResolvedConsumer
 
         # Initialize NATS
@@ -224,7 +222,7 @@ def outbox_relay(max_reconnect: int | None) -> None:
 
     async def run_relay() -> None:
         """Run relay with shutdown handling."""
-        from library_service.nats.client import get_nats_service, close_nats_service
+        from library_service.nats.client import close_nats_service, get_nats_service
         from library_service.nats.publisher import OutboxRelay
 
         # Initialize NATS

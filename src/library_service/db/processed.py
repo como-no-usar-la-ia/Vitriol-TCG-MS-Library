@@ -1,7 +1,6 @@
 """Processed event repository for idempotency (UNIFIED)."""
 
 import logging
-import uuid
 from uuid import UUID
 
 from sqlalchemy import text
