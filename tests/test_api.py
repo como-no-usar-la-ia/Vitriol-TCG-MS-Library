@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 
 
@@ -755,3 +756,187 @@ async def test_update_item_is_for_sale(http_client: AsyncClient, db_session, ens
     assert response.status_code == 200
     data = response.json()
     assert data["is_for_sale"] is True
+
+
+# ========================================
+# VIT-106: add_item con deck_id debe crear/actualizar deck_card
+# ========================================
+
+
+@pytest_asyncio.fixture
+async def deck_via_api(http_client: AsyncClient, test_game) -> str:
+    """Mazo creado via API para los tests de items -> deck cards."""
+    resp = await http_client.post(
+        "/decks",
+        json={"name": "VIT-106 Deck", "game_id": str(test_game)},
+    )
+    assert resp.status_code == 201
+    return resp.json()["id"]
+
+
+@pytest_asyncio.fixture
+async def catalog_item_vit106(db_session, test_game) -> uuid.UUID:
+    """CatalogItem minimo para que el JOIN de get_deck_cards lo encuentre."""
+    from sqlalchemy import text
+
+    item_id = uuid.uuid4()
+    await db_session.execute(
+        text("""
+            INSERT INTO catalog_item
+                (id, game_id, canonical_name, set_code, collector_number,
+                 attributes, is_reprint, is_digital, created_at, updated_at)
+            VALUES
+                (:id, :game_id, :name, :set_code, :num,
+                 '{}', false, false, NOW(), NOW())
+        """),
+        {
+            "id": str(item_id),
+            "game_id": str(test_game),
+            "name": "VIT-106 Test Card",
+            "set_code": "TST",
+            "num": "106",
+        },
+    )
+    await db_session.commit()
+    return item_id
+
+
+@pytest.mark.asyncio
+async def test_create_item_with_deck_id_creates_deck_card(
+    http_client: AsyncClient,
+    deck_via_api: str,
+    catalog_item_vit106: uuid.UUID,
+    ensure_test_tenant,
+) -> None:
+    """POST /library/items con deck_id -> la carta aparece en GET /decks/{id}/cards."""
+    headers = {"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"}
+    resp = await http_client.post(
+        "/library/items",
+        json={
+            "catalog_card_id": str(catalog_item_vit106),
+            "quantity": 2,
+            "deck_id": deck_via_api,
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201
+
+    deck_resp = await http_client.get(f"/decks/{deck_via_api}/cards", headers=headers)
+    assert deck_resp.status_code == 200
+    data = deck_resp.json()
+    assert data["total"] == 1
+    card = data["items"][0]
+    assert card["catalog_item_id"] == str(catalog_item_vit106)
+    assert card["quantity"] == 2
+    assert card["owned_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_create_item_same_card_twice_increments_deck_card_quantity(
+    http_client: AsyncClient,
+    deck_via_api: str,
+    catalog_item_vit106: uuid.UUID,
+    ensure_test_tenant,
+) -> None:
+    """Segundo POST de la misma carta al mismo mazo incrementa quantity sin duplicar fila."""
+    headers = {"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"}
+    payload = {
+        "catalog_card_id": str(catalog_item_vit106),
+        "quantity": 1,
+        "deck_id": deck_via_api,
+    }
+    resp = await http_client.post("/library/items", json=payload, headers=headers)
+    assert resp.status_code == 201
+    resp = await http_client.post("/library/items", json=payload, headers=headers)
+    assert resp.status_code == 201
+
+    deck_resp = await http_client.get(f"/decks/{deck_via_api}/cards", headers=headers)
+    data = deck_resp.json()
+    assert data["total"] == 1
+    assert data["items"][0]["quantity"] == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_add_items_with_deck_id_creates_deck_card(
+    http_client: AsyncClient,
+    deck_via_api: str,
+    catalog_item_vit106: uuid.UUID,
+    ensure_test_tenant,
+) -> None:
+    """POST /library/items/batch con deck_id (repro escaneo lote) crea deck_card acumulando."""
+    headers = {"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"}
+    resp = await http_client.post(
+        "/library/items/batch",
+        json={
+            "items": [
+                {
+                    "catalog_card_id": str(catalog_item_vit106),
+                    "quantity": 3,
+                    "deck_id": deck_via_api,
+                },
+                {
+                    "catalog_card_id": str(catalog_item_vit106),
+                    "quantity": 2,
+                    "deck_id": deck_via_api,
+                },
+            ]
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    batch_data = resp.json()
+    assert batch_data["errors"] == []
+
+    deck_resp = await http_client.get(f"/decks/{deck_via_api}/cards", headers=headers)
+    data = deck_resp.json()
+    assert data["total"] == 1
+    card = data["items"][0]
+    assert card["quantity"] == 5
+    assert card["owned_count"] == 5
+
+
+@pytest.mark.asyncio
+async def test_create_item_with_unknown_deck_returns_404(
+    http_client: AsyncClient,
+    catalog_item_vit106: uuid.UUID,
+    ensure_test_tenant,
+) -> None:
+    """deck_id inexistente -> 404 y no crea el item (mismo check que add_deck_card)."""
+    headers = {"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "test-user"}
+    resp = await http_client.post(
+        "/library/items",
+        json={
+            "catalog_card_id": str(catalog_item_vit106),
+            "quantity": 1,
+            "deck_id": str(uuid.uuid4()),
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 404
+
+    library_resp = await http_client.get("/library", headers=headers)
+    assert library_resp.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_create_item_with_deck_of_other_user_returns_404(
+    http_client: AsyncClient,
+    deck_via_api: str,
+    catalog_item_vit106: uuid.UUID,
+    ensure_test_tenant,
+) -> None:
+    """El mazo de otro usuario no es accesible: 404 y no crea el item."""
+    other_headers = {"X-Tenant-ID": str(ensure_test_tenant), "X-User-ID": "otro-usuario"}
+    resp = await http_client.post(
+        "/library/items",
+        json={
+            "catalog_card_id": str(catalog_item_vit106),
+            "quantity": 1,
+            "deck_id": deck_via_api,
+        },
+        headers=other_headers,
+    )
+    assert resp.status_code == 404
+
+    library_resp = await http_client.get("/library", headers=other_headers)
+    assert library_resp.json()["total"] == 0
