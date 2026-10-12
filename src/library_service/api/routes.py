@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
+from library_service.api.deck_routes import _verify_deck_ownership
 from library_service.api.dependencies import DbSession, TenantId, UserId
 from library_service.api.schemas import (
     ItemLocationResponse,
@@ -471,6 +472,10 @@ async def create_item(
     """
     repo = LibraryRepository(session)
 
+    # El mazo se valida antes de escribir nada (mismo check que add_deck_card)
+    if request.deck_id is not None:
+        await _verify_deck_ownership(repo, request.deck_id, tenant_id, user_id)
+
     # Get or create library
     library = await repo.get_or_create_library(tenant_id, user_id)
 
@@ -505,6 +510,16 @@ async def create_item(
         },
         actor="api",
     )
+
+    # library_item.deck_id es ubicacion fisica; deck_card es la decklist
+    # abstracta que lee la vista del mazo: sincronizarla en la misma transaccion
+    if request.deck_id is not None:
+        await repo.create_deck_card(
+            deck_id=request.deck_id,
+            catalog_item_id=catalog_item_id,
+            quantity=request.quantity,
+            is_sideboard=request.is_sideboard,
+        )
 
     await session.commit()
 
@@ -958,6 +973,12 @@ async def batch_add_items(
         return BatchAddItemResult(created=0, skipped=0, errors=[])
 
     repo = LibraryRepository(session)
+
+    # Los mazos se validan antes de escribir nada (mismo check que add_deck_card)
+    requested_deck_ids = {req.deck_id for req in request.items if req.deck_id is not None}
+    for deck_id in requested_deck_ids:
+        await _verify_deck_ownership(repo, deck_id, tenant_id, user_id)
+
     library = await repo.get_or_create_library(tenant_id, user_id)
 
     created = 0
@@ -982,6 +1003,16 @@ async def batch_add_items(
                 deck_id=item_req.deck_id,
                 is_sideboard=item_req.is_sideboard,
             )
+
+            # library_item.deck_id es ubicacion fisica; deck_card es la decklist
+            # abstracta que lee la vista del mazo: sincronizarla en la misma transaccion
+            if item_req.deck_id is not None:
+                await repo.create_deck_card(
+                    deck_id=item_req.deck_id,
+                    catalog_item_id=catalog_item_id,
+                    quantity=item_req.quantity,
+                    is_sideboard=item_req.is_sideboard,
+                )
 
             if was_created:
                 created += 1
